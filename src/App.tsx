@@ -1,0 +1,3087 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  AlarmClock,
+  ArrowDown,
+  ArrowUp,
+  Car,
+  Clock,
+  Heart,
+  ListMusic,
+  Moon,
+  Pause,
+  Play,
+  Plus,
+  Radio,
+  Search,
+  Settings,
+  Shuffle,
+  Tv,
+  Volume2,
+  VolumeX,
+  X,
+  Youtube,
+} from 'lucide-react';
+import { CarMode } from './components/CarMode';
+import { FullScreenPlayer } from './components/FullScreenPlayer';
+import { OfflineIndicator } from './components/OfflineIndicator';
+import { PWAInstallButton } from './components/PWAInstallButton';
+import { SplashScreen } from './components/SplashScreen';
+import {
+  AddRadioSheet,
+  AlarmSheet,
+  BackupSheet,
+  SleepTimerSheet,
+  SongHistorySheet,
+  StationInfoSheet,
+  StatsSheet,
+} from './components/Sheets';
+import { SettingsView } from './components/SettingsView';
+import { StationLogo } from './components/StationLogo';
+import { TikTokIcon } from './components/TikTokIcon';
+import { TikTokView } from './components/TikTokView';
+import { TvLogo } from './components/TvLogo';
+import { TvPlayer } from './components/TvPlayer';
+import { YouTubeView } from './components/YouTubeView';
+import { useCloudSync, type SyncablePreferences } from './hooks/useCloudSync';
+import type {
+  AlarmConfig,
+  CustomStationRecord,
+  ListeningStats,
+  RadioStation,
+  RawTvChannel,
+  SongHistoryEntry,
+  SortMode,
+  TabId,
+  ThemeMode,
+  TikTokVideoItem,
+  TvChannel,
+  YouTubeVideoItem,
+} from './types/radio';
+import {
+  GENRES,
+  getLogoSources,
+  getPlayableUrl,
+  normalizeStations,
+  normalizeTvChannels,
+  parseTvM3uFallback,
+  PROVINCES,
+  TV_CATEGORIES,
+} from './utils/turkish';
+
+const FALLBACK_HOSTS = ['de1', 'de2', 'nl1', 'at1', 'fi1'];
+
+function readJsonStorage<T>(key: string, fallback: T): T {
+  try {
+    const raw = localStorage.getItem(key);
+    return raw ? (JSON.parse(raw) as T) : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+function writeJsonStorage(key: string, value: unknown): void {
+  try {
+    localStorage.setItem(key, JSON.stringify(value));
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+function getDayKey(date = new Date()): string {
+  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(
+    date.getDate()
+  ).padStart(2, '0')}`;
+}
+
+export default function App() {
+  const audioRef = useRef<HTMLAudioElement | null>(null);
+
+  // Station data & loading state (instantly load from cache for blazing fast cold start)
+  const [rawStations, setRawStations] = useState<Partial<RadioStation>[]>(() => {
+    const cached = readJsonStorage<{ t: number; d: Partial<RadioStation>[] } | null>('radyo_cache', null);
+    return cached && Array.isArray(cached.d) && cached.d.length > 0 ? cached.d : [];
+  });
+  const [loading, setLoading] = useState<boolean>(() => {
+    const cached = readJsonStorage<{ t: number; d: Partial<RadioStation>[] } | null>('radyo_cache', null);
+    return !cached || !Array.isArray(cached.d) || cached.d.length === 0;
+  });
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [fromCache, setFromCache] = useState<boolean>(() => {
+    const cached = readJsonStorage<{ t: number; d: Partial<RadioStation>[] } | null>('radyo_cache', null);
+    return Boolean(cached && Array.isArray(cached.d) && cached.d.length > 0);
+  });
+
+  // User persisted state
+  const [favorites, setFavorites] = useState<string[]>(() =>
+    readJsonStorage<string[]>('radyoFavoriler', [])
+  );
+  const [recents, setRecents] = useState<string[]>(() =>
+    readJsonStorage<string[]>('radyo_recents', [])
+  );
+  const [customStations, setCustomStations] = useState<CustomStationRecord[]>(() =>
+    readJsonStorage<CustomStationRecord[]>('radyo_custom', [])
+  );
+  const [alarm, setAlarm] = useState<AlarmConfig | null>(() =>
+    readJsonStorage<AlarmConfig | null>('radyo_alarm', null)
+  );
+  const [stats, setStats] = useState<ListeningStats>(() => {
+    const stored = readJsonStorage<Partial<ListeningStats>>('radyo_stats', {});
+    return {
+      total: Number(stored.total) || 0,
+      st: stored.st || {},
+      days: stored.days || {},
+    };
+  });
+  const [themeMode, setThemeMode] = useState<ThemeMode>(() => {
+    try {
+      const m = localStorage.getItem('radyo_theme_mode');
+      if (m === 'auto' || m === 'light' || m === 'dark') return m;
+      const legacy = localStorage.getItem('radyo_theme');
+      if (legacy === 'light' || legacy === 'dark') return legacy;
+    } catch {
+      // ignore
+    }
+    return 'auto';
+  });
+  const [volume, setVolume] = useState<number>(() => {
+    const v = readJsonStorage<number>('radyo_volume', 1);
+    return Number.isFinite(v) ? Math.min(1, Math.max(0, v)) : 1;
+  });
+  const [isMuted, setIsMuted] = useState<boolean>(() =>
+    readJsonStorage<boolean>('radyo_muted', false)
+  );
+  const [songHistory, setSongHistory] = useState<SongHistoryEntry[]>(() =>
+    readJsonStorage<SongHistoryEntry[]>('radyo_song_history', [])
+  );
+
+  // TV channels state (hydrated from cache if available)
+  const [rawTvChannels, setRawTvChannels] = useState<Partial<RawTvChannel>[]>(() => {
+    const cached = readJsonStorage<{ t: number; d: Partial<RawTvChannel>[] } | null>(
+      'radyo_tv_cache',
+      null
+    );
+    return cached && Array.isArray(cached.d) && cached.d.length > 0 ? cached.d : [];
+  });
+  const [tvLoading, setTvLoading] = useState<boolean>(() => {
+    const cached = readJsonStorage<{ t: number; d: Partial<RawTvChannel>[] } | null>(
+      'radyo_tv_cache',
+      null
+    );
+    return !cached || !Array.isArray(cached.d) || cached.d.length === 0;
+  });
+  const [tvLoadError, setTvLoadError] = useState<string | null>(null);
+  const [activeTvCategory, setActiveTvCategory] = useState<string>('all');
+  const [currentTvChannel, setCurrentTvChannel] = useState<TvChannel | null>(null);
+
+  // Navigation & filters
+  const [activeTab, setActiveTab] = useState<TabId>('all');
+  const [collectionMedia, setCollectionMedia] = useState<'radio' | 'tv' | 'youtube' | 'tiktok'>('radio');
+  const [pendingYouTubeVideo, setPendingYouTubeVideo] = useState<YouTubeVideoItem | null>(null);
+  const [youtubeSavedItems, setYoutubeSavedItems] = useState<YouTubeVideoItem[]>(() =>
+    readJsonStorage<YouTubeVideoItem[]>('radyo_youtube_saved', [])
+  );
+  const [youtubeHistoryItems, setYoutubeHistoryItems] = useState<YouTubeVideoItem[]>(() =>
+    readJsonStorage<YouTubeVideoItem[]>('radyo_youtube_history', [])
+  );
+  const [pendingTikTokVideo, setPendingTikTokVideo] = useState<TikTokVideoItem | null>(null);
+  const [tiktokSavedItems, setTiktokSavedItems] = useState<TikTokVideoItem[]>(() =>
+    readJsonStorage<TikTokVideoItem[]>('radyo_tiktok_saved', [])
+  );
+  const [tiktokHistoryItems, setTiktokHistoryItems] = useState<TikTokVideoItem[]>(() =>
+    readJsonStorage<TikTokVideoItem[]>('radyo_tiktok_history', [])
+  );
+  const [activeGenre, setActiveGenre] = useState<string>('all');
+  const [searchQuery, setSearchQuery] = useState('');
+  const [sortMode, setSortMode] = useState<SortMode>('az');
+  const [selectedCity, setSelectedCity] = useState('');
+
+  // Player state
+  const [currentUuid, setCurrentUuid] = useState<string | null>(null);
+  const [isPlaying, setIsPlaying] = useState(false);
+  const [isBuffering, setIsBuffering] = useState(false);
+  const [isReconnecting, setIsReconnecting] = useState(false);
+  const [playerStatusLabel, setPlayerStatusLabel] = useState('Şimdi çalıyor');
+  const [nowPlayingSongs, setNowPlayingSongs] = useState<Record<string, string>>({});
+  const [fullPlayerOpen, setFullPlayerOpen] = useState(false);
+  const [carModeOpen, setCarModeOpen] = useState(false);
+
+  // Sleep timer
+  const [sleepEnd, setSleepEnd] = useState<number>(0);
+  const [sleepText, setSleepText] = useState<string>('');
+
+  // Sheets & toast
+  const [sleepSheetOpen, setSleepSheetOpen] = useState(false);
+  const [alarmSheetOpen, setAlarmSheetOpen] = useState(false);
+  const [addRadioOpen, setAddRadioOpen] = useState(false);
+  const [statsSheetOpen, setStatsSheetOpen] = useState(false);
+  const [backupSheetOpen, setBackupSheetOpen] = useState(false);
+  const [infoSheetOpen, setInfoSheetOpen] = useState(false);
+  const [songHistoryOpen, setSongHistoryOpen] = useState(false);
+  const [toastMessage, setToastMessage] = useState<string | null>(null);
+  const [showSplash, setShowSplash] = useState(true);
+
+  const handleSplashComplete = useCallback(() => {
+    setShowSplash(false);
+  }, []);
+
+  const toastTimerRef = useRef<number | null>(null);
+  const showToast = useCallback((msg: string) => {
+    setToastMessage(msg);
+    if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = window.setTimeout(() => setToastMessage(null), 2400);
+  }, []);
+
+  // Apply volume & mute to audio element
+  useEffect(() => {
+    const audio = audioRef.current;
+    if (audio) {
+      audio.volume = volume;
+      audio.muted = isMuted;
+    }
+    writeJsonStorage('radyo_volume', volume);
+    writeJsonStorage('radyo_muted', isMuted);
+  }, [volume, isMuted]);
+
+  // Cloud Sync (Google Auth + Firestore)
+  const syncablePrefs = useMemo<SyncablePreferences>(
+    () => ({
+      favorites,
+      recents,
+      themeMode,
+      volume,
+      muted: isMuted,
+      alarm,
+    }),
+    [favorites, recents, themeMode, volume, isMuted, alarm]
+  );
+
+  const handleApplyRemotePrefs = useCallback((remote: SyncablePreferences) => {
+    setFavorites(remote.favorites);
+    writeJsonStorage('radyoFavoriler', remote.favorites);
+    setRecents(remote.recents);
+    writeJsonStorage('radyo_recents', remote.recents);
+    setThemeMode(remote.themeMode);
+    setVolume(remote.volume);
+    setIsMuted(remote.muted);
+    setAlarm(remote.alarm);
+    writeJsonStorage('radyo_alarm', remote.alarm);
+  }, []);
+
+  const handleApplyRemoteCustomStations = useCallback((remoteStations: CustomStationRecord[]) => {
+    setCustomStations(remoteStations);
+    writeJsonStorage('radyo_custom', remoteStations);
+  }, []);
+
+  const {
+    authReady,
+    user,
+    syncState,
+    handleSignIn,
+    handleSignOut,
+    syncAddCustomStation,
+    syncDeleteCustomStation,
+  } = useCloudSync({
+    localPrefs: syncablePrefs,
+    localCustomStations: customStations,
+    onApplyRemotePrefs: handleApplyRemotePrefs,
+    onApplyRemoteCustomStations: handleApplyRemoteCustomStations,
+    onToast: showToast,
+  });
+
+  // Theme application (instant switch)
+  useEffect(() => {
+    const mq = window.matchMedia ? window.matchMedia('(prefers-color-scheme: light)') : null;
+    const apply = () => {
+      const isLight = themeMode === 'light' || (themeMode === 'auto' && Boolean(mq?.matches));
+      document.documentElement.classList.toggle('dark', !isLight);
+      document.documentElement.style.colorScheme = isLight ? 'light' : 'dark';
+      const meta = document.querySelector('meta[name="theme-color"]');
+      if (meta) meta.setAttribute('content', isLight ? '#f8fafc' : '#090b10');
+    };
+    apply();
+    try {
+      localStorage.setItem('radyo_theme_mode', themeMode);
+    } catch {
+      // ignore
+    }
+    if (mq?.addEventListener) {
+      mq.addEventListener('change', apply);
+      return () => mq.removeEventListener('change', apply);
+    }
+  }, [themeMode]);
+
+  // Normalized station & TV lists
+  const stations = useMemo(
+    () => normalizeStations(rawStations, customStations),
+    [rawStations, customStations]
+  );
+
+  const tvChannels = useMemo(
+    () => normalizeTvChannels(rawTvChannels),
+    [rawTvChannels]
+  );
+
+  const currentStation = useMemo(
+    () => stations.find((s) => s.stationuuid === currentUuid) || null,
+    [stations, currentUuid]
+  );
+
+  const favoritesSet = useMemo(() => new Set(favorites), [favorites]);
+
+  // Fetch stations on mount
+  useEffect(() => {
+    let cancelled = false;
+
+    async function loadStations() {
+      setLoading(true);
+      setLoadError(null);
+
+      // 1. Try server proxy first
+      try {
+        const res = await fetch('/api/stations');
+        if (res.ok) {
+          const json = (await res.json()) as { stations?: Partial<RadioStation>[] };
+          if (Array.isArray(json.stations) && json.stations.length > 0) {
+            if (!cancelled) {
+              setRawStations(json.stations);
+              setFromCache(false);
+              setLoading(false);
+              writeJsonStorage('radyo_cache', { t: Date.now(), d: json.stations });
+            }
+            return;
+          }
+        }
+      } catch {
+        // fallback to direct mirrors
+      }
+
+      // 2. Fallback to Radio Browser mirrors directly
+      for (const host of FALLBACK_HOSTS) {
+        const ctrl = new AbortController();
+        const timeout = window.setTimeout(() => ctrl.abort(), 12000);
+        try {
+          const url = `https://${host}.api.radio-browser.info/json/stations/bycountrycodeexact/TR?hidebroken=true&order=clickcount&reverse=true&limit=1500`;
+          const res = await fetch(url, { signal: ctrl.signal });
+          window.clearTimeout(timeout);
+          if (!res.ok) continue;
+          const data = (await res.json()) as Partial<RadioStation>[];
+          if (Array.isArray(data) && data.length > 0) {
+            const slim = data.map((s) => ({
+              stationuuid: s.stationuuid,
+              name: s.name,
+              url_resolved: s.url_resolved,
+              favicon: s.favicon,
+              homepage: s.homepage,
+              tags: s.tags,
+              bitrate: s.bitrate,
+              codec: s.codec,
+              state: s.state,
+              clickcount: s.clickcount,
+              votes: s.votes,
+            }));
+            if (!cancelled) {
+              setRawStations(slim);
+              setFromCache(false);
+              setLoading(false);
+              writeJsonStorage('radyo_cache', { t: Date.now(), d: slim });
+            }
+            return;
+          }
+        } catch {
+          window.clearTimeout(timeout);
+        }
+      }
+
+      // 3. Fallback to offline cache
+      const cached = readJsonStorage<{ t: number; d: Partial<RadioStation>[] } | null>(
+        'radyo_cache',
+        null
+      );
+      if (cached && Array.isArray(cached.d) && cached.d.length > 0) {
+        if (!cancelled) {
+          setRawStations(cached.d);
+          setFromCache(true);
+          setLoading(false);
+        }
+        return;
+      }
+
+      if (!cancelled) {
+        setLoadError('İstasyonlar yüklenemedi. İnternet bağlantını kontrol et.');
+        setLoading(false);
+      }
+    }
+
+    loadStations();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  // Fetch Turkish live TV channels on mount
+  useEffect(() => {
+    let cancelled = false;
+
+    async function loadTvChannels() {
+      setTvLoading(true);
+      setTvLoadError(null);
+
+      try {
+        const res = await fetch('/api/tv');
+        if (res.ok) {
+          const json = (await res.json()) as { channels?: Partial<RawTvChannel>[] };
+          if (Array.isArray(json.channels) && json.channels.length > 0) {
+            if (!cancelled) {
+              setRawTvChannels(json.channels);
+              setTvLoading(false);
+              writeJsonStorage('radyo_tv_cache', { t: Date.now(), d: json.channels });
+            }
+            return;
+          }
+        }
+      } catch {
+        // fallback to direct M3U
+      }
+
+      try {
+        const res = await fetch('https://iptv-org.github.io/iptv/countries/tr.m3u');
+        if (res.ok) {
+          const text = await res.text();
+          const parsed = parseTvM3uFallback(text);
+          if (parsed.length > 0) {
+            if (!cancelled) {
+              setRawTvChannels(parsed);
+              setTvLoading(false);
+              writeJsonStorage('radyo_tv_cache', { t: Date.now(), d: parsed });
+            }
+            return;
+          }
+        }
+      } catch {
+        // fallback to offline cache
+      }
+
+      const cached = readJsonStorage<{ t: number; d: Partial<RawTvChannel>[] } | null>(
+        'radyo_tv_cache',
+        null
+      );
+      if (cached && Array.isArray(cached.d) && cached.d.length > 0) {
+        if (!cancelled) {
+          setRawTvChannels(cached.d);
+          setTvLoading(false);
+        }
+        return;
+      }
+
+      if (!cancelled) {
+        setTvLoadError('TV kanalları yüklenemedi. İnternet bağlantını kontrol et.');
+        setTvLoading(false);
+      }
+    }
+
+    loadTvChannels();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  // Restore last played station once stations are loaded
+  const restoredLastRef = useRef(false);
+  useEffect(() => {
+    if (restoredLastRef.current || stations.length === 0) return;
+    restoredLastRef.current = true;
+    try {
+      const lastUuid = localStorage.getItem('radyo_last');
+      if (lastUuid) {
+        const found = stations.find((s) => s.stationuuid === lastUuid);
+        if (found) {
+          setCurrentUuid(found.stationuuid);
+          if (audioRef.current) {
+            audioRef.current.src = getPlayableUrl(found.url_resolved);
+          }
+        }
+      }
+    } catch {
+      // ignore
+    }
+  }, [stations]);
+
+  // City counts
+  const cityCounts = useMemo(() => {
+    const counts: Record<string, number> = {};
+    for (const s of stations) {
+      const c = s.state.trim();
+      if (c) counts[c] = (counts[c] || 0) + 1;
+    }
+    return [...PROVINCES]
+      .sort((a, b) => a.localeCompare(b, 'tr'))
+      .map((name) => ({ name, count: counts[name] || 0 }));
+  }, [stations]);
+
+  // Filtered station list
+  const filteredStations = useMemo(() => {
+    const q = searchQuery.trim().toLocaleLowerCase('tr-TR');
+    let items: RadioStation[];
+
+    if (activeTab === 'recent') {
+      const map = new Map(stations.map((s) => [s.stationuuid, s]));
+      items = recents.map((id) => map.get(id)).filter((s): s is RadioStation => Boolean(s));
+    } else if (activeTab === 'favorites') {
+      const map = new Map(stations.map((s) => [s.stationuuid, s]));
+      items = favorites.map((id) => map.get(id)).filter((s): s is RadioStation => Boolean(s));
+    } else {
+      items = stations.slice();
+    }
+
+    if (activeTab === 'all' && activeGenre !== 'all') {
+      items = items.filter((s) =>
+        s.tags.toLocaleLowerCase('tr-TR').includes(activeGenre)
+      );
+    }
+
+    if (selectedCity && activeTab !== 'settings') {
+      items = items.filter((s) => s.state.trim() === selectedCity);
+    }
+
+    if (q) {
+      items = items.filter(
+        (s) =>
+          s.name.toLocaleLowerCase('tr-TR').includes(q) ||
+          s.state.toLocaleLowerCase('tr-TR').includes(q) ||
+          s.tags.toLocaleLowerCase('tr-TR').includes(q)
+      );
+    }
+
+    if (activeTab === 'all' && sortMode !== 'az') {
+      items = items.slice();
+      if (sortMode === 'pop') {
+        items.sort((a, b) => b.clickcount - a.clickcount);
+      } else {
+        items.sort((a, b) => b.bitrate - a.bitrate || b.clickcount - a.clickcount);
+      }
+    }
+
+    return items;
+  }, [stations, activeTab, activeGenre, selectedCity, searchQuery, sortMode, favorites, recents]);
+
+  // Grouped stations for A-Z view
+  const groupedStations = useMemo(() => {
+    const showLetters =
+      activeTab === 'all' && sortMode === 'az' && !searchQuery.trim() && !selectedCity;
+    if (!showLetters) {
+      return [{ letter: '', items: filteredStations }];
+    }
+    const groups: { letter: string; items: RadioStation[] }[] = [];
+    let lastLetter = '';
+    for (const s of filteredStations) {
+      const letter = s._letter || '#';
+      if (letter !== lastLetter) {
+        groups.push({ letter, items: [s] });
+        lastLetter = letter;
+      } else {
+        groups[groups.length - 1].items.push(s);
+      }
+    }
+    return groups;
+  }, [filteredStations, activeTab, sortMode, searchQuery, selectedCity]);
+
+  // Available TV categories with channel counts
+  const availableTvCategories = useMemo(() => {
+    const counts: Record<string, number> = {};
+    for (const ch of tvChannels) {
+      counts[ch.category] = (counts[ch.category] || 0) + 1;
+    }
+    return TV_CATEGORIES.filter((c) => c.id === 'all' || (counts[c.id] || 0) > 0).map((c) => ({
+      ...c,
+      count: c.id === 'all' ? tvChannels.length : counts[c.id] || 0,
+    }));
+  }, [tvChannels]);
+
+  // Filtered TV channels
+  const filteredTvChannels = useMemo(() => {
+    const q = searchQuery.trim().toLocaleLowerCase('tr-TR');
+    let items = tvChannels;
+    if (activeTvCategory !== 'all') {
+      items = items.filter((c) => c.category === activeTvCategory);
+    }
+    if (q) {
+      items = items.filter(
+        (c) =>
+          c.name.toLocaleLowerCase('tr-TR').includes(q) ||
+          c.categoryLabel.toLocaleLowerCase('tr-TR').includes(q)
+      );
+    }
+    return items;
+  }, [tvChannels, activeTvCategory, searchQuery]);
+
+  // Refresh saved/history YouTube & TikTok items whenever opening Favorites or Recent
+  useEffect(() => {
+    if (activeTab === 'favorites' || activeTab === 'recent') {
+      setYoutubeSavedItems(readJsonStorage<YouTubeVideoItem[]>('radyo_youtube_saved', []));
+      setYoutubeHistoryItems(readJsonStorage<YouTubeVideoItem[]>('radyo_youtube_history', []));
+      setTiktokSavedItems(readJsonStorage<TikTokVideoItem[]>('radyo_tiktok_saved', []));
+      setTiktokHistoryItems(readJsonStorage<TikTokVideoItem[]>('radyo_tiktok_history', []));
+    }
+  }, [activeTab, collectionMedia]);
+
+  // Strictly separated Radio, TV, and YouTube lists for Favorites and Recent tabs
+  const radioCollectionItems = useMemo(() => {
+    if (activeTab !== 'favorites' && activeTab !== 'recent') return [];
+    const q = searchQuery.trim().toLocaleLowerCase('tr-TR');
+    const stationMap = new Map(stations.map((s) => [s.stationuuid, s]));
+    const ids = activeTab === 'favorites' ? favorites : recents;
+    const result: RadioStation[] = [];
+
+    for (const id of ids) {
+      if (id.startsWith('tv:')) continue;
+      const st = stationMap.get(id);
+      if (!st) continue;
+      if (selectedCity && st.state.trim() !== selectedCity) continue;
+      if (
+        q &&
+        !st.name.toLocaleLowerCase('tr-TR').includes(q) &&
+        !st.state.toLocaleLowerCase('tr-TR').includes(q) &&
+        !st.tags.toLocaleLowerCase('tr-TR').includes(q)
+      ) {
+        continue;
+      }
+      result.push(st);
+    }
+    return result;
+  }, [activeTab, stations, favorites, recents, selectedCity, searchQuery]);
+
+  const tvCollectionItems = useMemo(() => {
+    if (activeTab !== 'favorites' && activeTab !== 'recent') return [];
+    const q = searchQuery.trim().toLocaleLowerCase('tr-TR');
+    const tvMap = new Map(tvChannels.map((c) => [`tv:${c.id}`, c]));
+    const ids = activeTab === 'favorites' ? favorites : recents;
+    const result: TvChannel[] = [];
+
+    for (const id of ids) {
+      if (!id.startsWith('tv:')) continue;
+      const ch = tvMap.get(id);
+      if (!ch) continue;
+      if (
+        q &&
+        !ch.name.toLocaleLowerCase('tr-TR').includes(q) &&
+        !ch.categoryLabel.toLocaleLowerCase('tr-TR').includes(q)
+      ) {
+        continue;
+      }
+      result.push(ch);
+    }
+    return result;
+  }, [activeTab, tvChannels, favorites, recents, searchQuery]);
+
+  const youtubeCollectionItems = useMemo(() => {
+    if (activeTab !== 'favorites' && activeTab !== 'recent') return [];
+    const q = searchQuery.trim().toLocaleLowerCase('tr-TR');
+    const source = activeTab === 'favorites' ? youtubeSavedItems : youtubeHistoryItems;
+    if (!q) return source;
+    return source.filter(
+      (v) =>
+        v.title.toLocaleLowerCase('tr-TR').includes(q) ||
+        v.channel.toLocaleLowerCase('tr-TR').includes(q)
+    );
+  }, [activeTab, youtubeSavedItems, youtubeHistoryItems, searchQuery]);
+
+  const removeSavedYouTubeVideo = useCallback(
+    (videoId: string) => {
+      setYoutubeSavedItems((prev) => {
+        const next = prev.filter((item) => item.id !== videoId);
+        writeJsonStorage('radyo_youtube_saved', next);
+        showToast('YouTube favorilerden çıkarıldı');
+        return next;
+      });
+    },
+    [showToast]
+  );
+
+  const tiktokCollectionItems = useMemo(() => {
+    if (activeTab !== 'favorites' && activeTab !== 'recent') return [];
+    const q = searchQuery.trim().toLocaleLowerCase('tr-TR');
+    const source = activeTab === 'favorites' ? tiktokSavedItems : tiktokHistoryItems;
+    if (!q) return source;
+    return source.filter(
+      (v) =>
+        v.title.toLocaleLowerCase('tr-TR').includes(q) ||
+        v.author.toLocaleLowerCase('tr-TR').includes(q) ||
+        v.authorNickname.toLocaleLowerCase('tr-TR').includes(q)
+    );
+  }, [activeTab, tiktokSavedItems, tiktokHistoryItems, searchQuery]);
+
+  const removeSavedTikTokVideo = useCallback(
+    (videoId: string) => {
+      setTiktokSavedItems((prev) => {
+        const next = prev.filter((item) => item.id !== videoId);
+        writeJsonStorage('radyo_tiktok_saved', next);
+        showToast('TikTok favorilerden çıkarıldı');
+        return next;
+      });
+    },
+    [showToast]
+  );
+
+  // Persist favorites (both radio & tv)
+  const toggleFavorite = useCallback(
+    (station: RadioStation | null) => {
+      if (!station) return;
+      setFavorites((prev) => {
+        const exists = prev.includes(station.stationuuid);
+        const next = exists
+          ? prev.filter((id) => id !== station.stationuuid)
+          : [...prev, station.stationuuid];
+        writeJsonStorage('radyoFavoriler', next);
+        showToast(exists ? 'Favorilerden çıkarıldı' : 'Favorilere eklendi');
+        return next;
+      });
+    },
+    [showToast]
+  );
+
+  const toggleTvFavorite = useCallback(
+    (channel: TvChannel | null) => {
+      if (!channel) return;
+      const favKey = `tv:${channel.id}`;
+      setFavorites((prev) => {
+        const exists = prev.includes(favKey);
+        const next = exists ? prev.filter((id) => id !== favKey) : [...prev, favKey];
+        writeJsonStorage('radyoFavoriler', next);
+        showToast(exists ? 'Favorilerden çıkarıldı' : 'Favorilere eklendi');
+        return next;
+      });
+    },
+    [showToast]
+  );
+
+  const moveFavorite = useCallback((uuid: string, dir: -1 | 1) => {
+    setFavorites((prev) => {
+      const idx = prev.indexOf(uuid);
+      const to = idx + dir;
+      if (idx < 0 || to < 0 || to >= prev.length) return prev;
+      const next = prev.slice();
+      [next[idx], next[to]] = [next[to], next[idx]];
+      writeJsonStorage('radyoFavoriler', next);
+      return next;
+    });
+  }, []);
+
+  // Refs for reconnect & MediaSession
+  const currentStationRef = useRef<RadioStation | null>(null);
+  currentStationRef.current = currentStation;
+  const retriesRef = useRef(0);
+  const reconnectingRef = useRef(false);
+  const bufferingRef = useRef(false);
+  const reconnectTimerRef = useRef<number | null>(null);
+  const activeUrlRef = useRef<string>('');
+
+  const updateMediaSession = useCallback(
+    (station: RadioStation, song?: string) => {
+      if (!('mediaSession' in navigator)) return;
+      const sources = getLogoSources(station);
+      const artUrl = sources.find((s: string) => !s.startsWith('data:')) || sources[0] || '';
+      const secureArtUrl = artUrl.startsWith('http://') ? `/api/logo?url=${encodeURIComponent(artUrl)}` : artUrl;
+      const artwork = secureArtUrl
+        ? [
+            { src: secureArtUrl, sizes: '96x96', type: 'image/png' },
+            { src: secureArtUrl, sizes: '128x128', type: 'image/png' },
+            { src: secureArtUrl, sizes: '192x192', type: 'image/png' },
+            { src: secureArtUrl, sizes: '256x256', type: 'image/png' },
+            { src: secureArtUrl, sizes: '512x512', type: 'image/png' },
+          ]
+        : [];
+      navigator.mediaSession.metadata = new MediaMetadata({
+        title: station.name || 'Radyo',
+        artist: song || 'Canlı yayın · TV&RADYO TR',
+        album: station.state || 'Türkiye',
+        artwork,
+      });
+    },
+    []
+  );
+
+  const playStation = useCallback(
+    (station: RadioStation) => {
+      const audio = audioRef.current;
+      if (!audio) return;
+
+      // Ensure TV playback closes cleanly when starting radio
+      setCurrentTvChannel(null);
+
+      if (reconnectTimerRef.current) {
+        window.clearTimeout(reconnectTimerRef.current);
+        reconnectTimerRef.current = null;
+      }
+
+      if (currentStationRef.current?.stationuuid === station.stationuuid) {
+        if (audio.paused) {
+          bufferingRef.current = true;
+          setIsBuffering(true);
+          setPlayerStatusLabel('Bağlanıyor…');
+          audio.play().catch(() => {
+            bufferingRef.current = false;
+            setIsBuffering(false);
+            showToast('Yayın başlatılamadı');
+          });
+        } else {
+          audio.pause();
+        }
+        return;
+      }
+
+      retriesRef.current = 0;
+      reconnectingRef.current = false;
+      bufferingRef.current = true;
+      setIsReconnecting(false);
+      setIsBuffering(true);
+      setPlayerStatusLabel('Bağlanıyor…');
+      setCurrentUuid(station.stationuuid);
+
+      const playable = getPlayableUrl(station.url_resolved);
+      activeUrlRef.current = playable;
+      audio.src = playable;
+      audio.play().catch(() => {
+        bufferingRef.current = false;
+        setIsBuffering(false);
+        showToast('Bu yayın açılamadı, başka istasyon dene');
+      });
+
+      setRecents((prev) => {
+        const next = [station.stationuuid, ...prev.filter((id) => id !== station.stationuuid)].slice(
+          0,
+          20
+        );
+        writeJsonStorage('radyo_recents', next);
+        return next;
+      });
+      try {
+        localStorage.setItem('radyo_last', station.stationuuid);
+      } catch {
+        // ignore
+      }
+      updateMediaSession(station, nowPlayingSongs[station.stationuuid]);
+    },
+    [nowPlayingSongs, showToast, updateMediaSession]
+  );
+
+  const openTvChannel = useCallback((channel: TvChannel) => {
+    const audio = audioRef.current;
+    if (reconnectTimerRef.current) {
+      window.clearTimeout(reconnectTimerRef.current);
+      reconnectTimerRef.current = null;
+    }
+    if (audio && !audio.paused) {
+      reconnectingRef.current = false;
+      bufferingRef.current = false;
+      setIsReconnecting(false);
+      setIsBuffering(false);
+      audio.pause();
+    }
+    setFullPlayerOpen(false);
+    setCarModeOpen(false);
+    setCurrentTvChannel(channel);
+
+    const recKey = `tv:${channel.id}`;
+    setRecents((prev) => {
+      const next = [recKey, ...prev.filter((id) => id !== recKey)].slice(0, 20);
+      writeJsonStorage('radyo_recents', next);
+      return next;
+    });
+  }, []);
+
+  const pauseRadioAndTvForYouTube = useCallback(() => {
+    const audio = audioRef.current;
+    if (reconnectTimerRef.current) {
+      window.clearTimeout(reconnectTimerRef.current);
+      reconnectTimerRef.current = null;
+    }
+    if (audio && !audio.paused) {
+      reconnectingRef.current = false;
+      bufferingRef.current = false;
+      setIsReconnecting(false);
+      setIsBuffering(false);
+      audio.pause();
+    }
+    setCurrentTvChannel(null);
+  }, []);
+
+  const stepTvChannel = useCallback(
+    (dir: -1 | 1) => {
+      const pool = filteredTvChannels.length > 0 ? filteredTvChannels : tvChannels;
+      if (pool.length === 0) return;
+      let idx = currentTvChannel ? pool.findIndex((c) => c.id === currentTvChannel.id) : -1;
+      if (idx === -1) idx = dir > 0 ? -1 : 0;
+      const next = pool[(idx + dir + pool.length) % pool.length];
+      if (next) openTvChannel(next);
+    },
+    [filteredTvChannels, tvChannels, currentTvChannel, openTvChannel]
+  );
+
+  const togglePlay = useCallback(() => {
+    const audio = audioRef.current;
+    if (!audio || !currentStationRef.current) return;
+    if (reconnectTimerRef.current) {
+      window.clearTimeout(reconnectTimerRef.current);
+      reconnectTimerRef.current = null;
+    }
+    if (audio.paused) {
+      if (!audio.src) {
+        audio.src = getPlayableUrl(currentStationRef.current.url_resolved);
+      }
+      bufferingRef.current = true;
+      setIsBuffering(true);
+      setPlayerStatusLabel('Bağlanıyor…');
+      audio.play().catch(() => {
+        bufferingRef.current = false;
+        setIsBuffering(false);
+        showToast('Yayın başlatılamadı');
+      });
+    } else {
+      reconnectingRef.current = false;
+      bufferingRef.current = false;
+      setIsReconnecting(false);
+      setIsBuffering(false);
+      audio.pause();
+    }
+  }, [showToast]);
+
+  const stepStation = useCallback(
+    (dir: -1 | 1) => {
+      const pool = filteredStations.length > 0 ? filteredStations : stations;
+      if (pool.length === 0) return;
+      let idx = currentStationRef.current
+        ? pool.findIndex((s) => s.stationuuid === currentStationRef.current?.stationuuid)
+        : -1;
+      if (idx === -1) idx = dir > 0 ? -1 : 0;
+      const next = pool[(idx + dir + pool.length) % pool.length];
+      if (next) playStation(next);
+    },
+    [filteredStations, stations, playStation]
+  );
+
+  const playRandom = useCallback(() => {
+    const base = filteredStations.length > 0 ? filteredStations : stations;
+    const pool = base.filter((s) => s.stationuuid !== currentUuid);
+    const list = pool.length > 0 ? pool : base;
+    if (list.length === 0) return;
+    const pick = list[Math.floor(Math.random() * list.length)];
+    playStation(pick);
+    showToast(`Rastgele: ${pick.name}`);
+  }, [filteredStations, stations, currentUuid, playStation, showToast]);
+
+  // MediaSession action handlers
+  useEffect(() => {
+    if (!('mediaSession' in navigator)) return;
+    const set = (action: MediaSessionAction, handler: () => void) => {
+      try {
+        navigator.mediaSession.setActionHandler(action, handler);
+      } catch {
+        // ignore unsupported action
+      }
+    };
+    set('play', () => audioRef.current?.play().catch(() => {}));
+    set('pause', () => audioRef.current?.pause());
+    set('stop', () => audioRef.current?.pause());
+    set('previoustrack', () => stepStation(-1));
+    set('nexttrack', () => stepStation(1));
+    set('seekbackward', () => stepStation(-1));
+    set('seekforward', () => stepStation(1));
+  }, [stepStation]);
+
+  // Audio event listeners & fast auto-reconnect
+  useEffect(() => {
+    const audio = audioRef.current;
+    if (!audio) return;
+
+    let lastTime = -1;
+    let stillSeconds = 0;
+
+    const reconnect = () => {
+      const st = currentStationRef.current;
+      if (!st || reconnectingRef.current || audio.paused) return;
+      if (retriesRef.current >= 6) {
+        retriesRef.current = 0;
+        stillSeconds = 0;
+        reconnectingRef.current = false;
+        bufferingRef.current = false;
+        audio.pause();
+        setIsReconnecting(false);
+        setIsBuffering(false);
+        setPlayerStatusLabel('Yayın durdu');
+        showToast('Yayın koptu, tekrar oynat veya başka radyo seç');
+        return;
+      }
+
+      reconnectingRef.current = true;
+      bufferingRef.current = true;
+      retriesRef.current += 1;
+      setIsReconnecting(true);
+      setIsBuffering(true);
+      setPlayerStatusLabel('Yeniden bağlanıyor…');
+
+      let targetUrl = st.url_resolved;
+      if (retriesRef.current >= 2 && st._alts && st._alts.length > 0) {
+        const alt = st._alts.shift()!;
+        st._alts.push(st.url_resolved);
+        st.url_resolved = alt;
+        targetUrl = alt;
+        retriesRef.current = 1;
+      }
+
+      let playable = getPlayableUrl(targetUrl);
+      if (playable.startsWith('/api/stream?')) {
+        playable += `&_r=${Date.now()}`;
+      }
+      activeUrlRef.current = playable;
+
+      const delayMs = retriesRef.current === 1 ? 250 : Math.min(2500, retriesRef.current * 550);
+      if (reconnectTimerRef.current) window.clearTimeout(reconnectTimerRef.current);
+      reconnectTimerRef.current = window.setTimeout(() => {
+        reconnectTimerRef.current = null;
+        if (currentStationRef.current?.stationuuid !== st.stationuuid || audio.paused) {
+          reconnectingRef.current = false;
+          return;
+        }
+        audio.src = playable;
+        audio
+          .play()
+          .then(() => {
+            reconnectingRef.current = false;
+            stillSeconds = 0;
+            lastTime = -1;
+          })
+          .catch(() => {
+            reconnectingRef.current = false;
+            if (!audio.paused && currentStationRef.current?.stationuuid === st.stationuuid) {
+              reconnect();
+            }
+          });
+      }, delayMs);
+    };
+
+    const markPlayingFlow = () => {
+      reconnectingRef.current = false;
+      stillSeconds = 0;
+      if (bufferingRef.current) {
+        bufferingRef.current = false;
+        setIsBuffering(false);
+      }
+      setIsReconnecting(false);
+      setPlayerStatusLabel('Şimdi çalıyor');
+    };
+
+    const onPlay = () => {
+      setIsPlaying(true);
+      if ('mediaSession' in navigator) navigator.mediaSession.playbackState = 'playing';
+    };
+    const onPlaying = () => {
+      setIsPlaying(true);
+      markPlayingFlow();
+      window.setTimeout(() => {
+        if (!audio.paused && audio.currentTime > 0) retriesRef.current = 0;
+      }, 15000);
+    };
+    const onTimeUpdate = () => {
+      if (!audio.paused && audio.readyState >= 3) {
+        stillSeconds = 0;
+        if (bufferingRef.current || reconnectingRef.current) {
+          markPlayingFlow();
+        }
+      }
+    };
+    const onPause = () => {
+      setIsPlaying(false);
+      bufferingRef.current = false;
+      setIsBuffering(false);
+      if ('mediaSession' in navigator) navigator.mediaSession.playbackState = 'paused';
+    };
+    const onWaiting = () => {
+      if (!bufferingRef.current) {
+        bufferingRef.current = true;
+        setIsBuffering(true);
+      }
+      if (!reconnectingRef.current) {
+        setPlayerStatusLabel('Tamponlanıyor…');
+      }
+    };
+    const onStalled = () => {
+      if (!audio.paused) {
+        onWaiting();
+      }
+    };
+    const onError = () => {
+      if (!audio.paused && !reconnectingRef.current) reconnect();
+    };
+    const onEnded = () => {
+      if (!audio.paused) reconnect();
+    };
+
+    audio.addEventListener('play', onPlay);
+    audio.addEventListener('playing', onPlaying);
+    audio.addEventListener('timeupdate', onTimeUpdate);
+    audio.addEventListener('pause', onPause);
+    audio.addEventListener('waiting', onWaiting);
+    audio.addEventListener('stalled', onStalled);
+    audio.addEventListener('error', onError);
+    audio.addEventListener('ended', onEnded);
+
+    const stallInterval = window.setInterval(() => {
+      if (!currentStationRef.current || audio.paused || reconnectingRef.current) {
+        stillSeconds = 0;
+        lastTime = -1;
+        return;
+      }
+      const t = audio.currentTime;
+      if (t === lastTime || audio.readyState < 3) {
+        stillSeconds += 1;
+        if (stillSeconds >= 2 && !bufferingRef.current) {
+          bufferingRef.current = true;
+          setIsBuffering(true);
+          setPlayerStatusLabel('Tamponlanıyor…');
+        }
+        if (stillSeconds >= 4) {
+          reconnect();
+        }
+      } else {
+        stillSeconds = 0;
+        if (bufferingRef.current) {
+          bufferingRef.current = false;
+          setIsBuffering(false);
+          setPlayerStatusLabel('Şimdi çalıyor');
+        }
+      }
+      lastTime = t;
+    }, 1000);
+
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible' && currentStationRef.current && !audio.paused) {
+        const t = audio.currentTime;
+        window.setTimeout(() => {
+          if (!audio.paused && audio.currentTime === t) reconnect();
+        }, 1800);
+      }
+    };
+    const onOnline = () => {
+      if (currentStationRef.current && !audio.paused) reconnect();
+    };
+
+    document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('online', onOnline);
+
+    return () => {
+      if (reconnectTimerRef.current) {
+        window.clearTimeout(reconnectTimerRef.current);
+        reconnectTimerRef.current = null;
+      }
+      audio.removeEventListener('play', onPlay);
+      audio.removeEventListener('playing', onPlaying);
+      audio.removeEventListener('timeupdate', onTimeUpdate);
+      audio.removeEventListener('pause', onPause);
+      audio.removeEventListener('waiting', onWaiting);
+      audio.removeEventListener('stalled', onStalled);
+      audio.removeEventListener('error', onError);
+      audio.removeEventListener('ended', onEnded);
+      window.clearInterval(stallInterval);
+      document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('online', onOnline);
+    };
+  }, [showToast]);
+
+  // Live ICY metadata polling via backend /api/icy & song history tracking
+  useEffect(() => {
+    if (!currentStation || !isPlaying) return;
+    let cancelled = false;
+
+    const fetchIcy = async () => {
+      try {
+        const res = await fetch(`/api/icy?url=${encodeURIComponent(currentStation.url_resolved)}`);
+        if (!res.ok) return;
+        const data = (await res.json()) as { song?: string | null };
+        const cleanSong = data.song?.trim();
+        if (!cancelled && cleanSong) {
+          setNowPlayingSongs((prev) => ({
+            ...prev,
+            [currentStation.stationuuid]: cleanSong,
+          }));
+          setSongHistory((prev) => {
+            const latest = prev[0];
+            if (
+              latest &&
+              latest.song === cleanSong &&
+              latest.stationUuid === currentStation.stationuuid
+            ) {
+              return prev;
+            }
+            const entry: SongHistoryEntry = {
+              id: `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+              song: cleanSong,
+              stationName: currentStation.name,
+              stationUuid: currentStation.stationuuid,
+              timestamp: Date.now(),
+            };
+            const next = [entry, ...prev].slice(0, 100);
+            writeJsonStorage('radyo_song_history', next);
+            return next;
+          });
+          updateMediaSession(currentStation, cleanSong);
+        }
+      } catch {
+        // ignore ICY errors
+      }
+    };
+
+    const initialTimer = window.setTimeout(fetchIcy, 2000);
+    const pollTimer = window.setInterval(fetchIcy, 25000);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(initialTimer);
+      window.clearInterval(pollTimer);
+    };
+  }, [currentStation, isPlaying, updateMediaSession]);
+
+  // Desktop keyboard shortcuts
+  const toggleMute = useCallback(() => {
+    setIsMuted((prev) => {
+      const next = !prev;
+      showToast(next ? 'Ses kapatıldı' : 'Ses açıldı');
+      return next;
+    });
+  }, [showToast]);
+
+  const handleVolumeChange = useCallback((nextVol: number) => {
+    const clamped = Math.min(1, Math.max(0, Math.round(nextVol * 100) / 100));
+    setVolume(clamped);
+    if (clamped > 0) setIsMuted(false);
+  }, []);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+
+      if (e.key === 'Escape') {
+        if (currentTvChannel) {
+          setCurrentTvChannel(null);
+          return;
+        }
+        if (carModeOpen) setCarModeOpen(false);
+        else if (fullPlayerOpen) setFullPlayerOpen(false);
+        return;
+      }
+
+      if (currentTvChannel) return;
+
+      if (e.code === 'Space') {
+        if (!currentStationRef.current) return;
+        e.preventDefault();
+        togglePlay();
+      } else if (e.code === 'ArrowLeft') {
+        e.preventDefault();
+        stepStation(-1);
+      } else if (e.code === 'ArrowRight') {
+        e.preventDefault();
+        stepStation(1);
+      } else if (e.code === 'ArrowUp') {
+        e.preventDefault();
+        setIsMuted(false);
+        setVolume((prev) => {
+          const next = Math.min(1, Math.round((prev + 0.05) * 100) / 100);
+          showToast(`Ses: %${Math.round(next * 100)}`);
+          return next;
+        });
+      } else if (e.code === 'ArrowDown') {
+        e.preventDefault();
+        setIsMuted(false);
+        setVolume((prev) => {
+          const next = Math.max(0, Math.round((prev - 0.05) * 100) / 100);
+          showToast(`Ses: %${Math.round(next * 100)}`);
+          return next;
+        });
+      } else if (e.code === 'KeyM') {
+        e.preventDefault();
+        toggleMute();
+      } else if (e.code === 'KeyF') {
+        if (!currentStationRef.current) return;
+        e.preventDefault();
+        toggleFavorite(currentStationRef.current);
+      } else if (e.code === 'KeyD') {
+        e.preventDefault();
+        setCarModeOpen((prev) => !prev);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [
+    togglePlay,
+    stepStation,
+    toggleMute,
+    toggleFavorite,
+    showToast,
+    carModeOpen,
+    fullPlayerOpen,
+    currentTvChannel,
+  ]);
+
+  // Sleep timer logic
+  useEffect(() => {
+    if (!sleepEnd) {
+      setSleepText('');
+      return;
+    }
+    const tick = () => {
+      const remaining = sleepEnd - Date.now();
+      if (remaining <= 0) {
+        audioRef.current?.pause();
+        setSleepEnd(0);
+        setSleepText('');
+        showToast('Uyku zamanlayıcısı yayını durdurdu');
+        return;
+      }
+      const mins = Math.floor(remaining / 60000);
+      const secs = Math.floor((remaining % 60000) / 1000);
+      setSleepText(`${mins}:${String(secs).padStart(2, '0')}`);
+    };
+    tick();
+    const id = window.setInterval(tick, 1000);
+    return () => window.clearInterval(id);
+  }, [sleepEnd, showToast]);
+
+  const handleSetSleep = useCallback(
+    (minutes: number) => {
+      if (minutes <= 0) {
+        setSleepEnd(0);
+        showToast('Uyku zamanlayıcısı iptal edildi');
+        return;
+      }
+      setSleepEnd(Date.now() + minutes * 60000);
+      showToast(`${minutes} dakika sonra duracak`);
+    },
+    [showToast]
+  );
+
+  // Listening stats tracker
+  const statsRef = useRef(stats);
+  statsRef.current = stats;
+  useEffect(() => {
+    let dirty = 0;
+    const id = window.setInterval(() => {
+      const audio = audioRef.current;
+      const st = currentStationRef.current;
+      if (!st || !audio || audio.paused || audio.readyState < 3) return;
+      const day = getDayKey();
+      setStats((prev) => {
+        const next: ListeningStats = {
+          total: prev.total + 1,
+          st: {
+            ...prev.st,
+            [st.stationuuid]: {
+              n: st.name,
+              s: (prev.st[st.stationuuid]?.s || 0) + 1,
+            },
+          },
+          days: {
+            ...prev.days,
+            [day]: (prev.days[day] || 0) + 1,
+          },
+        };
+        dirty += 1;
+        if (dirty >= 10) {
+          dirty = 0;
+          writeJsonStorage('radyo_stats', next);
+        }
+        return next;
+      });
+    }, 1000);
+
+    const flush = () => writeJsonStorage('radyo_stats', statsRef.current);
+    window.addEventListener('pagehide', flush);
+    return () => {
+      window.clearInterval(id);
+      window.removeEventListener('pagehide', flush);
+      flush();
+    };
+  }, []);
+
+  // Alarm clock watcher
+  useEffect(() => {
+    if (!alarm) return;
+    const check = () => {
+      const d = new Date();
+      const now = `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(
+        2,
+        '0'
+      )}`;
+      const today = d.toDateString();
+      if (now === alarm.time && alarm.fired !== today) {
+        const updated = { ...alarm, fired: today };
+        setAlarm(updated);
+        writeJsonStorage('radyo_alarm', updated);
+        const st = stations.find((s) => s.stationuuid === alarm.uuid);
+        if (st) {
+          if (currentStationRef.current?.stationuuid === st.stationuuid) {
+            audioRef.current?.play().catch(() => showToast("Alarm! Oynat'a dokun"));
+          } else {
+            playStation(st);
+          }
+          showToast(`Alarm çalıyor: ${st.name}`);
+        }
+      }
+    };
+    const id = window.setInterval(check, 15000);
+    return () => window.clearInterval(id);
+  }, [alarm, stations, playStation, showToast]);
+
+  const handleSaveAlarm = (time: string) => {
+    if (!currentStation) {
+      showToast('Önce bir radyo seç');
+      return;
+    }
+    const next: AlarmConfig = {
+      time: time || '07:00',
+      uuid: currentStation.stationuuid,
+      fired: '',
+    };
+    setAlarm(next);
+    writeJsonStorage('radyo_alarm', next);
+    setAlarmSheetOpen(false);
+    showToast(`Alarm kuruldu: ${next.time}`);
+  };
+
+  const handleClearAlarm = () => {
+    setAlarm(null);
+    try {
+      localStorage.removeItem('radyo_alarm');
+    } catch {
+      // ignore
+    }
+    setAlarmSheetOpen(false);
+    showToast('Alarm kapatıldı');
+  };
+
+  // Custom radio handlers
+  const handleAddCustomRadio = (rec: Omit<CustomStationRecord, 'id'>): string | null => {
+    const name = rec.name.trim();
+    const urlRaw = rec.url.trim();
+    if (!name) return 'Radyo adını yazmalısın.';
+    try {
+      const parsed = new URL(urlRaw);
+      if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+        return 'Geçerli bir https:// veya http:// adresi yaz.';
+      }
+    } catch {
+      return 'Geçerli bir yayın adresi yaz.';
+    }
+
+    const id = `custom-${Date.now().toString(36)}`;
+    const record: CustomStationRecord = {
+      id,
+      name,
+      url: urlRaw,
+      logo: /^https?:/i.test(rec.logo.trim()) ? rec.logo.trim() : '',
+      city: rec.city,
+      tags: rec.tags.trim(),
+    };
+    const nextCustom = [...customStations, record];
+    setCustomStations(nextCustom);
+    writeJsonStorage('radyo_custom', nextCustom);
+    void syncAddCustomStation(record);
+
+    const createdStation: RadioStation = {
+      stationuuid: id,
+      name: record.name,
+      url_resolved: record.url,
+      favicon: record.logo,
+      homepage: '',
+      tags: record.tags,
+      state: record.city,
+      bitrate: 0,
+      clickcount: 0,
+      votes: 0,
+      codec: '',
+      _custom: true,
+    };
+    playStation(createdStation);
+    showToast(`${record.name} eklendi ve çalıyor`);
+    return null;
+  };
+
+  const handleDeleteCustomRadio = (id: string) => {
+    const next = customStations.filter((c) => c.id !== id);
+    setCustomStations(next);
+    writeJsonStorage('radyo_custom', next);
+    void syncDeleteCustomStation(id);
+    showToast('Radyo silindi');
+  };
+
+  // Backup / restore handlers
+  const handleGenerateBackup = (): string => {
+    const payload = {
+      v: 14,
+      fav: favorites,
+      recents,
+      alarm,
+      stats,
+      theme: themeMode,
+      custom: customStations,
+    };
+    const encoded = btoa(unescape(encodeURIComponent(JSON.stringify(payload))));
+    return `RTR14.${encoded}`;
+  };
+
+  const handleRestoreBackup = (raw: string): boolean => {
+    try {
+      const trimmed = raw.trim();
+      if (!trimmed.startsWith('RTR14.')) throw new Error('invalid');
+      const decoded = JSON.parse(decodeURIComponent(escape(atob(trimmed.slice(6))))) as {
+        fav?: string[];
+        recents?: string[];
+        alarm?: AlarmConfig | null;
+        stats?: ListeningStats;
+        theme?: ThemeMode;
+        custom?: CustomStationRecord[];
+      };
+      if (Array.isArray(decoded.fav)) {
+        setFavorites(decoded.fav);
+        writeJsonStorage('radyoFavoriler', decoded.fav);
+      }
+      if (Array.isArray(decoded.recents)) {
+        setRecents(decoded.recents);
+        writeJsonStorage('radyo_recents', decoded.recents);
+      }
+      if (decoded.alarm !== undefined) {
+        setAlarm(decoded.alarm);
+        writeJsonStorage('radyo_alarm', decoded.alarm);
+      }
+      if (decoded.stats) {
+        setStats(decoded.stats);
+        writeJsonStorage('radyo_stats', decoded.stats);
+      }
+      if (decoded.theme === 'auto' || decoded.theme === 'light' || decoded.theme === 'dark') {
+        setThemeMode(decoded.theme);
+      }
+      if (Array.isArray(decoded.custom)) {
+        setCustomStations(decoded.custom);
+        writeJsonStorage('radyo_custom', decoded.custom);
+      }
+      showToast('Yedek başarıyla geri yüklendi');
+      return true;
+    } catch {
+      showToast('Yedek kodu geçersiz');
+      return false;
+    }
+  };
+
+  const handleShare = async () => {
+    if (!currentStation) return;
+    const shareUrl = currentStation.homepage || currentStation.url_resolved;
+    try {
+      if (navigator.share) {
+        await navigator.share({
+          title: currentStation.name,
+          text: `${currentStation.name} · canlı dinle`,
+          url: shareUrl,
+        });
+      } else {
+        await navigator.clipboard.writeText(shareUrl);
+        showToast('Bağlantı kopyalandı');
+      }
+    } catch {
+      // ignore user-cancelled share
+    }
+  };
+
+  const alarmStationName = useMemo(() => {
+    if (!alarm) return null;
+    return stations.find((s) => s.stationuuid === alarm.uuid)?.name || null;
+  }, [alarm, stations]);
+
+  const currentSongTitle = currentStation
+    ? nowPlayingSongs[currentStation.stationuuid] || ''
+    : '';
+
+  const carPresetStations = useMemo(() => {
+    const map = new Map(stations.map((s) => [s.stationuuid, s]));
+    const picked: RadioStation[] = [];
+    const seen = new Set<string>();
+    for (const id of [...favorites, ...recents]) {
+      const st = map.get(id);
+      if (st && !seen.has(st.stationuuid)) {
+        seen.add(st.stationuuid);
+        picked.push(st);
+      }
+      if (picked.length >= 6) break;
+    }
+    if (picked.length < 6) {
+      const popular = [...stations].sort((a, b) => b.clickcount - a.clickcount);
+      for (const st of popular) {
+        if (!seen.has(st.stationuuid)) {
+          seen.add(st.stationuuid);
+          picked.push(st);
+        }
+        if (picked.length >= 6) break;
+      }
+    }
+    return picked;
+  }, [stations, favorites, recents]);
+
+  const showQuickDial =
+    activeTab === 'all' &&
+    !searchQuery.trim() &&
+    !selectedCity &&
+    activeGenre === 'all' &&
+    !loading &&
+    carPresetStations.length > 0;
+
+  return (
+    <div className="min-h-screen bg-[#f4f3ef] dark:bg-[#080a0f] text-stone-900 dark:text-stone-100 transition-colors relative">
+      {showSplash && <SplashScreen onComplete={handleSplashComplete} />}
+
+      {/* Subtle top studio ambient tint */}
+      <div
+        aria-hidden="true"
+        className="pointer-events-none fixed inset-x-0 top-0 h-72 bg-gradient-to-b from-rose-500/[0.045] dark:from-rose-500/[0.07] to-transparent z-0"
+      />
+
+      <OfflineIndicator />
+
+      <div className="relative z-10 flex min-h-screen">
+        {/* Desktop Sidebar */}
+        <aside className="hidden lg:flex lg:flex-col lg:w-64 lg:shrink-0 lg:sticky lg:top-0 lg:h-screen border-r border-stone-200/90 dark:border-white/[0.08] bg-[#faf9f6]/90 dark:bg-[#0c0f16]/95 backdrop-blur-md px-4 py-6 justify-between">
+          <div className="space-y-6">
+            <div className="px-2">
+              <div className="min-w-0">
+                <h1 className="text-[18px] font-extrabold tracking-tight truncate">
+                  TV&RADYO TR
+                </h1>
+                <p className="text-xs text-stone-500 dark:text-stone-400 font-mono-num mt-0.5">
+                  {activeTab === 'tv'
+                    ? `${tvChannels.length} canlı TV kanalı`
+                    : activeTab === 'youtube'
+                    ? 'Video · Shorts · Canlı'
+                    : activeTab === 'tiktok'
+                    ? 'Keşfet · Hesaplar · Videolar'
+                    : activeTab === 'favorites'
+                    ? 'Favori yayınlar'
+                    : activeTab === 'recent'
+                    ? 'Son izlenen ve dinlenenler'
+                    : activeTab === 'settings'
+                    ? 'Uygulama ayarları'
+                    : stations.length > 0
+                    ? `${stations.length} radyo istasyonu`
+                    : 'Yükleniyor…'}
+                </p>
+              </div>
+            </div>
+
+            <nav className="space-y-1" aria-label="Ana menü">
+              {(
+                [
+                  { id: 'all', label: 'Radyolar' },
+                  { id: 'tv', label: 'Canlı TV', badge: tvChannels.length },
+                  { id: 'youtube', label: 'YouTube' },
+                  { id: 'tiktok', label: 'TikTok' },
+                  { id: 'favorites', label: 'Favoriler', badge: favorites.length },
+                  { id: 'recent', label: 'Son dinlenenler' },
+                  { id: 'settings', label: 'Ayarlar' },
+                ] as { id: TabId; label: string; badge?: number }[]
+              ).map((item) => {
+                const active = activeTab === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => setActiveTab(item.id)}
+                    className={`w-full flex items-center justify-between px-3.5 py-2.5 rounded-xl text-sm font-semibold transition cursor-pointer min-h-[44px] ${
+                      active
+                        ? 'bg-rose-600 text-white shadow-sm shadow-rose-600/25'
+                        : 'text-stone-600 dark:text-stone-300 hover:bg-stone-200/60 dark:hover:bg-white/[0.06]'
+                    }`}
+                  >
+                    <span>{item.label}</span>
+                    {item.badge !== undefined && item.badge > 0 && (
+                      <span
+                        className={`text-xs font-bold font-mono-num ${
+                          active ? 'text-white/90' : 'text-rose-600 dark:text-rose-400'
+                        }`}
+                      >
+                        {item.badge}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </nav>
+
+            {(activeTab === 'all' || activeTab === 'settings') && (
+              <div className="pt-4 border-t border-stone-200/80 dark:border-white/[0.08] space-y-1">
+                <button
+                  type="button"
+                  onClick={playRandom}
+                  className="w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm font-medium text-stone-600 dark:text-stone-300 hover:bg-stone-200/60 dark:hover:bg-white/[0.06] transition cursor-pointer min-h-[44px]"
+                >
+                  <Shuffle className="w-4 h-4 text-rose-500" />
+                  <span>Rastgele radyo</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setCarModeOpen(true)}
+                  className="w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm font-medium text-stone-600 dark:text-stone-300 hover:bg-stone-200/60 dark:hover:bg-white/[0.06] transition cursor-pointer min-h-[44px]"
+                >
+                  <Car className="w-4 h-4 text-rose-500" />
+                  <span>Sürüş modu</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSongHistoryOpen(true)}
+                  className="w-full flex items-center justify-between px-3 py-2.5 rounded-xl text-sm font-medium text-stone-600 dark:text-stone-300 hover:bg-stone-200/60 dark:hover:bg-white/[0.06] transition cursor-pointer min-h-[44px]"
+                >
+                  <span className="flex items-center gap-3">
+                    <ListMusic className="w-4 h-4 text-rose-500" />
+                    <span>Şarkı geçmişi</span>
+                  </span>
+                  {songHistory.length > 0 && (
+                    <span className="text-xs font-semibold text-stone-500 dark:text-stone-400 font-mono-num">
+                      {songHistory.length}
+                    </span>
+                  )}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setAlarmSheetOpen(true)}
+                  className="w-full flex items-center justify-between px-3 py-2.5 rounded-xl text-sm font-medium text-stone-600 dark:text-stone-300 hover:bg-stone-200/60 dark:hover:bg-white/[0.06] transition cursor-pointer min-h-[44px]"
+                >
+                  <span className="flex items-center gap-3">
+                    <AlarmClock className="w-4 h-4 text-rose-500" />
+                    <span>Alarm</span>
+                  </span>
+                  {alarm && (
+                    <span className="text-xs font-semibold text-rose-600 dark:text-rose-400 font-mono-num">
+                      {alarm.time}
+                    </span>
+                  )}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSleepSheetOpen(true)}
+                  className="w-full flex items-center justify-between px-3 py-2.5 rounded-xl text-sm font-medium text-stone-600 dark:text-stone-300 hover:bg-stone-200/60 dark:hover:bg-white/[0.06] transition cursor-pointer min-h-[44px]"
+                >
+                  <span className="flex items-center gap-3">
+                    <Moon className="w-4 h-4 text-rose-500" />
+                    <span>Uyku zamanlayıcısı</span>
+                  </span>
+                  {sleepText && (
+                    <span className="text-xs font-semibold text-rose-600 dark:text-rose-400 font-mono-num">
+                      {sleepText}
+                    </span>
+                  )}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setAddRadioOpen(true)}
+                  className="w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm font-medium text-stone-600 dark:text-stone-300 hover:bg-stone-200/60 dark:hover:bg-white/[0.06] transition cursor-pointer min-h-[44px]"
+                >
+                  <Plus className="w-4 h-4 text-rose-500" />
+                  <span>Radyo ekle</span>
+                </button>
+              </div>
+            )}
+          </div>
+
+          <div className="pt-4">
+            <PWAInstallButton variant="sidebar" />
+          </div>
+        </aside>
+
+        {/* Main Workspace */}
+        <main
+          className={`flex-1 min-w-0 px-4 sm:px-6 lg:px-8 pt-[max(1.15rem,env(safe-area-inset-top))] ${
+            currentStation && activeTab !== 'tv' && activeTab !== 'youtube' && activeTab !== 'tiktok'
+              ? 'pb-[calc(8.5rem+max(0.5rem,env(safe-area-inset-bottom)))] lg:pb-28'
+              : 'pb-[calc(4.5rem+max(0.5rem,env(safe-area-inset-bottom)))] lg:pb-10'
+          }`}
+        >
+          {/* Mobile Header (hidden inside YouTube & TikTok tabs which have their own headers) */}
+          {activeTab !== 'youtube' && activeTab !== 'tiktok' && (
+            <header className="lg:hidden flex items-center justify-between gap-3 mb-4">
+              <div className="min-w-0">
+                <h1 className="text-xl font-extrabold tracking-tight truncate">
+                  {activeTab === 'tv'
+                    ? 'Canlı TV'
+                    : activeTab === 'favorites'
+                    ? 'Favoriler'
+                    : activeTab === 'recent'
+                    ? 'Son İzlenen & Dinlenenler'
+                    : activeTab === 'settings'
+                    ? 'Ayarlar'
+                    : 'Canlı Radyo'}
+                </h1>
+                <p className="text-xs text-stone-500 dark:text-stone-400 font-mono-num">
+                  {activeTab === 'tv'
+                    ? `${tvChannels.length} TV kanalı`
+                    : activeTab === 'favorites'
+                    ? 'Radyo, TV, YouTube ve TikTok'
+                    : activeTab === 'recent'
+                    ? 'Kayıtlı geçmiş'
+                    : activeTab === 'settings'
+                    ? 'Görünüm ve tercihler'
+                    : stations.length > 0
+                    ? `${stations.length} istasyon · ${fromCache ? 'Çevrimdışı' : 'Canlı'}`
+                    : 'Canlı radyo dinle'}
+                </p>
+              </div>
+
+              {activeTab === 'all' && (
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => setCarModeOpen(true)}
+                    aria-label="Sürüş modu"
+                    className="min-w-[44px] min-h-[44px] rounded-xl border border-stone-200/90 dark:border-white/[0.09] bg-white dark:bg-[#10131b] flex items-center justify-center text-stone-700 dark:text-stone-200 shadow-xs active:scale-95 transition cursor-pointer"
+                  >
+                    <Car className="w-5 h-5" />
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={playRandom}
+                    aria-label="Rastgele radyo aç"
+                    className="min-w-[44px] min-h-[44px] rounded-xl border border-stone-200/90 dark:border-white/[0.09] bg-white dark:bg-[#10131b] flex items-center justify-center text-rose-600 dark:text-rose-400 shadow-xs active:scale-95 transition cursor-pointer"
+                  >
+                    <Shuffle className="w-5 h-5" />
+                  </button>
+                </div>
+              )}
+            </header>
+          )}
+
+          {activeTab === 'settings' ? (
+            <SettingsView
+              themeMode={themeMode}
+              onThemeChange={setThemeMode}
+              sortMode={sortMode}
+              onSortChange={setSortMode}
+              selectedCity={selectedCity}
+              onCityChange={setSelectedCity}
+              cityCounts={cityCounts}
+              alarm={alarm}
+              customCount={customStations.length}
+              songHistoryCount={songHistory.length}
+              user={user}
+              authReady={authReady}
+              syncState={syncState}
+              onSignIn={handleSignIn}
+              onSignOut={handleSignOut}
+              onOpenAlarm={() => setAlarmSheetOpen(true)}
+              onOpenSleep={() => setSleepSheetOpen(true)}
+              onOpenCarMode={() => setCarModeOpen(true)}
+              onOpenSongHistory={() => setSongHistoryOpen(true)}
+              onOpenAddRadio={() => setAddRadioOpen(true)}
+              onOpenStats={() => setStatsSheetOpen(true)}
+              onOpenBackup={() => setBackupSheetOpen(true)}
+              onClearCache={() => {
+                try {
+                  localStorage.removeItem('radyo_cache');
+                  localStorage.removeItem('radyo_tv_cache');
+                } catch {
+                  // ignore
+                }
+                showToast('Liste önbelleği temizlendi');
+              }}
+            />
+          ) : activeTab === 'youtube' ? (
+            <YouTubeView
+              onBeforePlay={pauseRadioAndTvForYouTube}
+              onToast={showToast}
+              initialVideo={pendingYouTubeVideo}
+              onClearInitialVideo={() => setPendingYouTubeVideo(null)}
+            />
+          ) : activeTab === 'tiktok' ? (
+            <TikTokView
+              onBeforePlay={pauseRadioAndTvForYouTube}
+              onToast={showToast}
+              initialVideo={pendingTikTokVideo}
+              onClearInitialVideo={() => setPendingTikTokVideo(null)}
+            />
+          ) : activeTab === 'tv' ? (
+            <div className="max-w-6xl mx-auto space-y-4">
+              {/* TV Search Bar */}
+              <div className="flex flex-col md:flex-row md:items-center gap-2.5">
+                <div className="relative flex-1">
+                  <Search className="w-4 h-4 text-stone-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    type="search"
+                    value={searchQuery}
+                    onChange={(e) => setSearchQuery(e.target.value)}
+                    placeholder="TV kanalı veya kategori ara…"
+                    aria-label="TV kanalı ara"
+                    className="w-full min-h-[46px] pl-10 pr-10 rounded-2xl border border-stone-200/90 dark:border-white/[0.09] bg-white dark:bg-[#10131b] text-sm shadow-xs outline-none focus:border-rose-500 transition"
+                  />
+                  {searchQuery && (
+                    <button
+                      type="button"
+                      onClick={() => setSearchQuery('')}
+                      aria-label="Aramayı temizle"
+                      className="min-w-[36px] min-h-[36px] flex items-center justify-center rounded-full text-stone-400 hover:text-stone-700 dark:hover:text-white absolute right-1.5 top-1/2 -translate-y-1/2 cursor-pointer"
+                    >
+                      <X className="w-4 h-4" />
+                    </button>
+                  )}
+                </div>
+                <div className="text-xs font-semibold text-stone-500 dark:text-stone-400 font-mono-num px-1 shrink-0">
+                  {filteredTvChannels.length} kanal
+                </div>
+              </div>
+
+              {/* TV Category Filter Bar */}
+              <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-0.5">
+                {availableTvCategories.map((cat) => {
+                  const active = activeTvCategory === cat.id;
+                  return (
+                    <button
+                      key={cat.id}
+                      type="button"
+                      onClick={() => setActiveTvCategory(cat.id)}
+                      className={`shrink-0 min-h-[38px] px-4 rounded-xl text-xs font-semibold transition cursor-pointer whitespace-nowrap ${
+                        active
+                          ? 'bg-rose-600 text-white shadow-sm shadow-rose-600/25'
+                          : 'bg-white dark:bg-[#10131b] border border-stone-200/90 dark:border-white/[0.08] text-stone-600 dark:text-stone-300 hover:border-stone-300 dark:hover:border-white/20'
+                      }`}
+                    >
+                      {cat.label}
+                    </button>
+                  );
+                })}
+              </div>
+
+              {/* TV Channel List / Loading / Error / Empty */}
+              {tvLoading ? (
+                <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3 pt-1">
+                  {Array.from({ length: 9 }).map((_, idx) => (
+                    <div
+                      key={idx}
+                      className="h-[80px] rounded-2xl bg-stone-200/75 dark:bg-white/[0.05] animate-pulse"
+                    />
+                  ))}
+                </div>
+              ) : tvLoadError ? (
+                <div className="rounded-2xl border border-stone-200/90 dark:border-white/[0.08] bg-white dark:bg-[#10131b] p-8 text-center">
+                  <p className="font-semibold text-stone-800 dark:text-stone-200">{tvLoadError}</p>
+                  <button
+                    type="button"
+                    onClick={() => window.location.reload()}
+                    className="mt-4 min-h-[44px] px-5 rounded-xl bg-rose-600 text-white text-sm font-semibold cursor-pointer"
+                  >
+                    Tekrar dene
+                  </button>
+                </div>
+              ) : filteredTvChannels.length === 0 ? (
+                <div className="rounded-2xl border border-stone-200/90 dark:border-white/[0.08] bg-white dark:bg-[#10131b] p-10 text-center space-y-2">
+                  <h2 className="text-base font-bold">TV kanalı bulunamadı</h2>
+                  <p className="text-sm text-stone-500 dark:text-stone-400 max-w-md mx-auto">
+                    Arama kelimeni veya kategori seçimini değiştirmeyi dene.
+                  </p>
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-2.5">
+                  {filteredTvChannels.map((channel) => {
+                    const isActive = currentTvChannel?.id === channel.id;
+                    const isFav = favoritesSet.has(`tv:${channel.id}`);
+                    const metaLine = [
+                      channel.categoryLabel,
+                      channel.quality,
+                      channel.not247 ? 'Süreli yayın' : '',
+                    ]
+                      .filter(Boolean)
+                      .join(' · ');
+
+                    return (
+                      <div
+                        key={channel.id}
+                        className={`group flex items-center gap-2.5 rounded-2xl p-3 border transition-colors ${
+                          isActive
+                            ? 'bg-rose-50/90 dark:bg-rose-500/[0.11] border-rose-500/50 shadow-xs'
+                            : 'bg-white dark:bg-[#10131b] border-stone-200/90 dark:border-white/[0.08] hover:border-stone-300 dark:hover:border-white/20 shadow-xs'
+                        }`}
+                      >
+                        <button
+                          type="button"
+                          onClick={() => openTvChannel(channel)}
+                          className="flex items-center gap-3 flex-1 min-w-0 text-left cursor-pointer min-h-[52px]"
+                        >
+                          <div className="w-13 h-13 rounded-xl overflow-hidden ring-1 ring-black/5 dark:ring-white/10 shrink-0 flex items-center justify-center">
+                            <TvLogo channel={channel} className="p-0.5" />
+                          </div>
+
+                          <div className="flex-1 min-w-0">
+                            <div className="text-[15px] font-bold tracking-tight truncate">
+                              {channel.name}
+                            </div>
+                            <div className="text-xs text-stone-500 dark:text-stone-400 mt-0.5 truncate tabular-nums">
+                              {metaLine || 'Canlı TV'}
+                            </div>
+                          </div>
+
+                          <div
+                            aria-hidden="true"
+                            className="w-8 h-8 rounded-full flex items-center justify-center shrink-0 text-rose-600 dark:text-rose-400 bg-rose-600/[0.07] dark:bg-rose-500/[0.12]"
+                          >
+                            <Play className="w-3.5 h-3.5 fill-current ml-0.5 opacity-85 group-hover:opacity-100" />
+                          </div>
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => toggleTvFavorite(channel)}
+                          aria-label={
+                            isFav
+                              ? `${channel.name} favorilerden çıkar`
+                              : `${channel.name} favorilere ekle`
+                          }
+                          className={`min-w-[44px] min-h-[44px] flex items-center justify-center rounded-xl transition cursor-pointer shrink-0 ${
+                            isFav
+                              ? 'text-rose-600 dark:text-rose-400'
+                              : 'text-stone-400 hover:text-stone-700 dark:hover:text-stone-200'
+                          }`}
+                        >
+                          <Heart className={`w-5 h-5 ${isFav ? 'fill-current' : ''}`} />
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          ) : (
+            <div className="max-w-6xl mx-auto space-y-4">
+              {/* Search & Filter Toolbar */}
+              <div className="flex flex-col md:flex-row md:items-center gap-2.5">
+                <div className="relative flex-1">
+                  <Search className="w-4 h-4 text-stone-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    type="search"
+                    value={searchQuery}
+                    onChange={(e) => setSearchQuery(e.target.value)}
+                    placeholder={
+                      activeTab === 'favorites' || activeTab === 'recent'
+                        ? collectionMedia === 'tv'
+                          ? 'TV kanalı ara…'
+                          : collectionMedia === 'youtube'
+                          ? 'YouTube videosu ara…'
+                          : collectionMedia === 'tiktok'
+                          ? 'TikTok videosu veya hesap ara…'
+                          : 'Radyo istasyonu ara…'
+                        : 'İstasyon, şehir veya tür ara…'
+                    }
+                    aria-label="Ara"
+                    className="w-full min-h-[46px] pl-10 pr-10 rounded-2xl border border-stone-200/90 dark:border-white/[0.09] bg-white dark:bg-[#10131b] text-sm shadow-xs outline-none focus:border-rose-500 transition"
+                  />
+                  {searchQuery && (
+                    <button
+                      type="button"
+                      onClick={() => setSearchQuery('')}
+                      aria-label="Aramayı temizle"
+                      className="min-w-[36px] min-h-[36px] flex items-center justify-center rounded-full text-stone-400 hover:text-stone-700 dark:hover:text-white absolute right-1.5 top-1/2 -translate-y-1/2 cursor-pointer"
+                    >
+                      <X className="w-4 h-4" />
+                    </button>
+                  )}
+                </div>
+
+                {(activeTab === 'all' || collectionMedia === 'radio') && (
+                  <div className="flex items-center gap-2 shrink-0">
+                    {activeTab === 'all' && (
+                      <select
+                        aria-label="Sıralama"
+                        value={sortMode}
+                        onChange={(e) => setSortMode(e.target.value as SortMode)}
+                        className="min-h-[46px] rounded-2xl border border-stone-200/90 dark:border-white/[0.09] bg-white dark:bg-[#10131b] px-3.5 text-sm font-medium shadow-xs outline-none cursor-pointer"
+                      >
+                        <option value="az">A → Z</option>
+                        <option value="pop">En popüler</option>
+                        <option value="q">En kaliteli</option>
+                      </select>
+                    )}
+
+                    <select
+                      aria-label="Şehir filtresi"
+                      value={selectedCity}
+                      onChange={(e) => setSelectedCity(e.target.value)}
+                      className="max-w-[175px] min-h-[46px] rounded-2xl border border-stone-200/90 dark:border-white/[0.09] bg-white dark:bg-[#10131b] px-3.5 text-sm font-medium shadow-xs outline-none cursor-pointer"
+                    >
+                      <option value="">Tüm şehirler</option>
+                      {cityCounts.map((c) => (
+                        <option key={c.name} value={c.name}>
+                          {c.name} ({c.count})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
+              </div>
+
+              {(activeTab === 'favorites' || activeTab === 'recent') && (
+                <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-0.5">
+                  {(
+                    [
+                      { id: 'radio', label: `Radyo (${radioCollectionItems.length})` },
+                      { id: 'tv', label: `Canlı TV (${tvCollectionItems.length})` },
+                      { id: 'youtube', label: `YouTube (${youtubeCollectionItems.length})` },
+                      { id: 'tiktok', label: `TikTok (${tiktokCollectionItems.length})` },
+                    ] as const
+                  ).map((seg) => {
+                    const active = collectionMedia === seg.id;
+                    return (
+                      <button
+                        key={seg.id}
+                        type="button"
+                        onClick={() => setCollectionMedia(seg.id)}
+                        className={`shrink-0 min-h-[40px] px-4 rounded-xl text-xs font-semibold transition cursor-pointer whitespace-nowrap ${
+                          active
+                            ? 'bg-rose-600 text-white shadow-sm shadow-rose-600/25'
+                            : 'bg-white dark:bg-[#10131b] border border-stone-200/90 dark:border-white/[0.08] text-stone-600 dark:text-stone-300 hover:border-stone-300 dark:hover:border-white/20'
+                        }`}
+                      >
+                        {seg.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+
+              {/* Genre Filter Bar */}
+              {activeTab === 'all' && (
+                <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-0.5">
+                  {GENRES.map((g) => {
+                    const active = activeGenre === g.id;
+                    return (
+                      <button
+                        key={g.id}
+                        type="button"
+                        onClick={() => setActiveGenre(g.id)}
+                        className={`shrink-0 min-h-[38px] px-4 rounded-xl text-xs font-semibold transition cursor-pointer whitespace-nowrap ${
+                          active
+                            ? 'bg-rose-600 text-white shadow-sm shadow-rose-600/25'
+                            : 'bg-white dark:bg-[#10131b] border border-stone-200/90 dark:border-white/[0.08] text-stone-600 dark:text-stone-300 hover:border-stone-300 dark:hover:border-white/20'
+                        }`}
+                      >
+                        {g.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+
+              {/* Quick-Dial Horizontal Broadcast Strip */}
+              {showQuickDial && (
+                <section aria-label="Hızlı erişim" className="pt-0.5">
+                  <div className="flex items-center justify-between px-0.5 mb-2">
+                    <h2 className="text-xs font-bold uppercase tracking-wider text-stone-500 dark:text-stone-400">
+                      Hızlı erişim
+                    </h2>
+                    <span className="text-xs text-stone-400 dark:text-stone-500 font-mono-num">
+                      {carPresetStations.length} istasyon
+                    </span>
+                  </div>
+                  <div className="flex items-stretch gap-2.5 overflow-x-auto no-scrollbar snap-x pb-1">
+                    {carPresetStations.map((preset) => {
+                      const active = currentStation?.stationuuid === preset.stationuuid;
+                      return (
+                        <button
+                          key={`quick-${preset.stationuuid}`}
+                          type="button"
+                          onClick={() => playStation(preset)}
+                          className={`w-[126px] sm:w-[138px] shrink-0 snap-start rounded-2xl p-3 border text-left transition cursor-pointer flex flex-col justify-between gap-2.5 active:scale-[0.98] ${
+                            active
+                              ? 'bg-rose-600 text-white border-rose-500 shadow-md shadow-rose-600/25'
+                              : 'bg-white dark:bg-[#10131b] border-stone-200/90 dark:border-white/[0.08] hover:border-stone-300 dark:hover:border-white/20 shadow-xs'
+                          }`}
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <div className="w-11 h-11 rounded-xl overflow-hidden ring-1 ring-black/5 dark:ring-white/10 shrink-0 flex items-center justify-center">
+                              <StationLogo
+                                station={preset}
+                                eager
+                                className="p-0.5"
+                              />
+                            </div>
+                            <span
+                              aria-hidden="true"
+                              className={`w-7 h-7 rounded-full flex items-center justify-center shrink-0 ${
+                                active
+                                  ? 'bg-white/20 text-white'
+                                  : 'bg-stone-100 dark:bg-white/[0.06] text-stone-500 dark:text-stone-300'
+                              }`}
+                            >
+                              {active && isPlaying ? (
+                                <Pause className="w-3.5 h-3.5 fill-current" />
+                              ) : (
+                                <Play className="w-3.5 h-3.5 fill-current ml-0.5" />
+                              )}
+                            </span>
+                          </div>
+                          <div className="min-w-0">
+                            <div className="text-[13px] font-bold leading-snug line-clamp-1">
+                              {preset.name}
+                            </div>
+                            <div
+                              className={`text-[11px] truncate mt-0.5 ${
+                                active
+                                  ? 'text-rose-100'
+                                  : 'text-stone-500 dark:text-stone-400'
+                              }`}
+                            >
+                              {preset.state || 'Türkiye'}
+                            </div>
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </section>
+              )}
+
+              {/* Station List / Loading / Error / Empty */}
+              {loading ? (
+                <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3 pt-1">
+                  {Array.from({ length: 9 }).map((_, idx) => (
+                    <div
+                      key={idx}
+                      className="h-[80px] rounded-2xl bg-stone-200/75 dark:bg-white/[0.05] animate-pulse"
+                    />
+                  ))}
+                </div>
+              ) : loadError ? (
+                <div className="rounded-2xl border border-stone-200/90 dark:border-white/[0.08] bg-white dark:bg-[#10131b] p-8 text-center">
+                  <p className="font-semibold text-stone-800 dark:text-stone-200">{loadError}</p>
+                  <button
+                    type="button"
+                    onClick={() => window.location.reload()}
+                    className="mt-4 min-h-[44px] px-5 rounded-xl bg-rose-600 text-white text-sm font-semibold cursor-pointer"
+                  >
+                    Tekrar dene
+                  </button>
+                </div>
+              ) : (activeTab === 'favorites' || activeTab === 'recent') ? (
+                collectionMedia === 'tiktok' ? (
+                  tiktokCollectionItems.length === 0 ? (
+                    <div className="rounded-2xl border border-stone-200/90 dark:border-white/[0.08] bg-white dark:bg-[#10131b] p-10 text-center space-y-2">
+                      <h2 className="text-base font-bold">
+                        {activeTab === 'favorites'
+                          ? 'Kayıtlı TikTok videosu yok'
+                          : 'Henüz izlenen TikTok videosu yok'}
+                      </h2>
+                      <p className="text-sm text-stone-500 dark:text-stone-400 max-w-md mx-auto">
+                        {activeTab === 'favorites'
+                          ? 'TikTok sekmesinde beğendiğin videoları kaydedebilirsin.'
+                          : 'TikTok sekmesinde izlediğin videolar burada listelenir.'}
+                      </p>
+                    </div>
+                  ) : (
+                    <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-2.5">
+                      {tiktokCollectionItems.map((video) => (
+                        <div
+                          key={video.id}
+                          className="group flex items-center gap-2.5 rounded-2xl p-3 border bg-white dark:bg-[#10131b] border-stone-200/90 dark:border-white/[0.08] hover:border-stone-300 dark:hover:border-white/20 shadow-xs transition-colors"
+                        >
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setPendingTikTokVideo(video);
+                              setActiveTab('tiktok');
+                            }}
+                            className="flex items-center gap-3 flex-1 min-w-0 text-left cursor-pointer min-h-[52px]"
+                          >
+                            <div className="w-12 h-16 rounded-xl overflow-hidden bg-stone-900 shrink-0 relative">
+                              {video.cover ? (
+                                <img
+                                  src={video.cover}
+                                  alt={video.title}
+                                  referrerPolicy="no-referrer"
+                                  loading="lazy"
+                                  className="w-full h-full object-cover"
+                                />
+                              ) : (
+                                <div className="w-full h-full flex items-center justify-center text-stone-400">
+                                  <TikTokIcon className="w-4 h-4" />
+                                </div>
+                              )}
+                            </div>
+
+                            <div className="flex-1 min-w-0">
+                              <div className="text-[14px] font-bold tracking-tight line-clamp-2 leading-snug">
+                                {video.title}
+                              </div>
+                              <div className="text-xs text-stone-500 dark:text-stone-400 mt-0.5 truncate">
+                                @{video.author}
+                              </div>
+                            </div>
+                          </button>
+
+                          {activeTab === 'favorites' && (
+                            <button
+                              type="button"
+                              onClick={() => removeSavedTikTokVideo(video.id)}
+                              aria-label={`${video.title} favorilerden çıkar`}
+                              className="min-w-[44px] min-h-[44px] flex items-center justify-center rounded-xl text-rose-600 dark:text-rose-400 hover:bg-stone-100 dark:hover:bg-white/[0.06] transition cursor-pointer shrink-0"
+                            >
+                              <Heart className="w-5 h-5 fill-current" />
+                            </button>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  )
+                ) : collectionMedia === 'youtube' ? (
+                  youtubeCollectionItems.length === 0 ? (
+                    <div className="rounded-2xl border border-stone-200/90 dark:border-white/[0.08] bg-white dark:bg-[#10131b] p-10 text-center space-y-2">
+                      <h2 className="text-base font-bold">
+                        {activeTab === 'favorites'
+                          ? 'Kayıtlı YouTube videosu yok'
+                          : 'Henüz izlenen YouTube videosu yok'}
+                      </h2>
+                      <p className="text-sm text-stone-500 dark:text-stone-400 max-w-md mx-auto">
+                        {activeTab === 'favorites'
+                          ? 'YouTube sekmesinde beğendiğin videoları kaydedebilirsin.'
+                          : 'YouTube sekmesinde izlediğin videolar burada listelenir.'}
+                      </p>
+                    </div>
+                  ) : (
+                    <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-2.5">
+                      {youtubeCollectionItems.map((video) => (
+                        <div
+                          key={video.id}
+                          className="group flex items-center gap-2.5 rounded-2xl p-3 border bg-white dark:bg-[#10131b] border-stone-200/90 dark:border-white/[0.08] hover:border-stone-300 dark:hover:border-white/20 shadow-xs transition-colors"
+                        >
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setPendingYouTubeVideo(video);
+                              setActiveTab('youtube');
+                            }}
+                            className="flex items-center gap-3 flex-1 min-w-0 text-left cursor-pointer min-h-[52px]"
+                          >
+                            <div className="w-20 h-12 rounded-xl overflow-hidden bg-stone-900 shrink-0 relative">
+                              <img
+                                src={video.thumbnail}
+                                alt={video.title}
+                                loading="lazy"
+                                className="w-full h-full object-cover"
+                              />
+                              {(video.isLive || video.duration) && (
+                                <span
+                                  className={`absolute bottom-1 right-1 px-1 py-0.5 rounded text-[9px] font-bold font-mono-num ${
+                                    video.isLive
+                                      ? 'bg-rose-600 text-white'
+                                      : 'bg-black/80 text-white'
+                                  }`}
+                                >
+                                  {video.isLive ? 'CANLI' : video.duration}
+                                </span>
+                              )}
+                            </div>
+
+                            <div className="flex-1 min-w-0">
+                              <div className="text-[14px] font-bold tracking-tight line-clamp-2 leading-snug">
+                                {video.title}
+                              </div>
+                              <div className="text-xs text-stone-500 dark:text-stone-400 mt-0.5 truncate">
+                                {[video.channel, video.views].filter(Boolean).join(' · ')}
+                              </div>
+                            </div>
+                          </button>
+
+                          {activeTab === 'favorites' && (
+                            <button
+                              type="button"
+                              onClick={() => removeSavedYouTubeVideo(video.id)}
+                              aria-label={`${video.title} favorilerden çıkar`}
+                              className="min-w-[44px] min-h-[44px] flex items-center justify-center rounded-xl text-rose-600 dark:text-rose-400 hover:bg-stone-100 dark:hover:bg-white/[0.06] transition cursor-pointer shrink-0"
+                            >
+                              <Heart className="w-5 h-5 fill-current" />
+                            </button>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  )
+                ) : collectionMedia === 'tv' ? (
+                  tvCollectionItems.length === 0 ? (
+                    <div className="rounded-2xl border border-stone-200/90 dark:border-white/[0.08] bg-white dark:bg-[#10131b] p-10 text-center space-y-2">
+                      <h2 className="text-base font-bold">
+                        {activeTab === 'favorites'
+                          ? 'Henüz favori TV kanalın yok'
+                          : 'Henüz izlediğin TV kanalı yok'}
+                      </h2>
+                      <p className="text-sm text-stone-500 dark:text-stone-400 max-w-md mx-auto">
+                        {activeTab === 'favorites'
+                          ? 'Canlı TV sekmesinde kanalların kalp simgesine dokunarak favorilerine ekleyebilirsin.'
+                          : 'Canlı TV sekmesinde izlediğin kanallar burada listelenir.'}
+                      </p>
+                    </div>
+                  ) : (
+                    <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-2.5">
+                      {tvCollectionItems.map((channel) => {
+                        const key = `tv:${channel.id}`;
+                        const isActive = currentTvChannel?.id === channel.id;
+                        const isFav = favoritesSet.has(key);
+                        const metaLine = [channel.categoryLabel, channel.quality]
+                          .filter(Boolean)
+                          .join(' · ');
+
+                        return (
+                          <div
+                            key={key}
+                            className={`group flex items-center gap-2.5 rounded-2xl p-3 border transition-colors ${
+                              isActive
+                                ? 'bg-rose-50/90 dark:bg-rose-500/[0.11] border-rose-500/50 shadow-xs'
+                                : 'bg-white dark:bg-[#10131b] border-stone-200/90 dark:border-white/[0.08] hover:border-stone-300 dark:hover:border-white/20 shadow-xs'
+                            }`}
+                          >
+                            <button
+                              type="button"
+                              onClick={() => openTvChannel(channel)}
+                              className="flex items-center gap-3 flex-1 min-w-0 text-left cursor-pointer min-h-[52px]"
+                            >
+                              <div className="w-13 h-13 rounded-xl overflow-hidden ring-1 ring-black/5 dark:ring-white/10 shrink-0 flex items-center justify-center">
+                                <TvLogo channel={channel} className="p-0.5" />
+                              </div>
+
+                              <div className="flex-1 min-w-0">
+                                <div className="text-[15px] font-bold tracking-tight truncate">
+                                  {channel.name}
+                                </div>
+                                <div className="text-xs text-stone-500 dark:text-stone-400 mt-0.5 truncate tabular-nums">
+                                  {metaLine || 'Canlı TV'}
+                                </div>
+                              </div>
+
+                              <div
+                                aria-hidden="true"
+                                className="w-8 h-8 rounded-full flex items-center justify-center shrink-0 text-rose-600 dark:text-rose-400 bg-rose-600/[0.07] dark:bg-rose-500/[0.12]"
+                              >
+                                <Play className="w-3.5 h-3.5 fill-current ml-0.5 opacity-85 group-hover:opacity-100" />
+                              </div>
+                            </button>
+
+                            <button
+                              type="button"
+                              onClick={() => toggleTvFavorite(channel)}
+                              aria-label={
+                                isFav
+                                  ? `${channel.name} favorilerden çıkar`
+                                  : `${channel.name} favorilere ekle`
+                              }
+                              className={`min-w-[44px] min-h-[44px] flex items-center justify-center rounded-xl transition cursor-pointer shrink-0 ${
+                                isFav
+                                  ? 'text-rose-600 dark:text-rose-400'
+                                  : 'text-stone-400 hover:text-stone-700 dark:hover:text-stone-200'
+                              }`}
+                            >
+                              <Heart className={`w-5 h-5 ${isFav ? 'fill-current' : ''}`} />
+                            </button>
+
+                            {activeTab === 'favorites' && (
+                              <div className="flex flex-col gap-1 shrink-0">
+                                <button
+                                  type="button"
+                                  onClick={() => moveFavorite(key, -1)}
+                                  aria-label={`${channel.name} yukarı taşı`}
+                                  className="w-8 h-6 rounded-md bg-stone-100 dark:bg-white/10 hover:bg-stone-200 dark:hover:bg-white/20 flex items-center justify-center cursor-pointer"
+                                >
+                                  <ArrowUp className="w-3.5 h-3.5" />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => moveFavorite(key, 1)}
+                                  aria-label={`${channel.name} aşağı taşı`}
+                                  className="w-8 h-6 rounded-md bg-stone-100 dark:bg-white/10 hover:bg-stone-200 dark:hover:bg-white/20 flex items-center justify-center cursor-pointer"
+                                >
+                                  <ArrowDown className="w-3.5 h-3.5" />
+                                </button>
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )
+                ) : radioCollectionItems.length === 0 ? (
+                  <div className="rounded-2xl border border-stone-200/90 dark:border-white/[0.08] bg-white dark:bg-[#10131b] p-10 text-center space-y-2">
+                    <h2 className="text-base font-bold">
+                      {activeTab === 'favorites'
+                        ? 'Henüz favori radyon yok'
+                        : 'Henüz dinlediğin radyo yok'}
+                    </h2>
+                    <p className="text-sm text-stone-500 dark:text-stone-400 max-w-md mx-auto">
+                      {activeTab === 'favorites'
+                        ? 'Radyolar sekmesinde istasyonların kalp simgesine dokunarak favorilerine ekleyebilirsin.'
+                        : 'Dinlediğin radyo istasyonları hızlı erişim için burada listelenir.'}
+                    </p>
+                  </div>
+                ) : (
+                  <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-2.5">
+                    {radioCollectionItems.map((station) => {
+                      const isActive = currentStation?.stationuuid === station.stationuuid;
+                      const isFav = favoritesSet.has(station.stationuuid);
+                      const primaryTag = station.tags
+                        ? station.tags.split(',')[0].trim()
+                        : '';
+                      const metaParts = [
+                        primaryTag,
+                        station.bitrate ? `${station.bitrate} kbps` : '',
+                        station.state || '',
+                      ].filter(Boolean);
+                      const metaLine = metaParts.join(' · ') || 'Türkiye';
+
+                      return (
+                        <div
+                          key={station.stationuuid}
+                          className={`group flex items-center gap-2.5 rounded-2xl p-3 border transition-colors ${
+                            isActive
+                              ? 'bg-rose-50/90 dark:bg-rose-500/[0.11] border-rose-500/50 shadow-xs'
+                              : 'bg-white dark:bg-[#10131b] border-stone-200/90 dark:border-white/[0.08] hover:border-stone-300 dark:hover:border-white/20 shadow-xs'
+                          }`}
+                        >
+                          <button
+                            type="button"
+                            onClick={() => playStation(station)}
+                            className="flex items-center gap-3 flex-1 min-w-0 text-left cursor-pointer min-h-[52px]"
+                          >
+                            <div className="w-13 h-13 rounded-xl overflow-hidden ring-1 ring-black/5 dark:ring-white/10 shrink-0 flex items-center justify-center">
+                              <StationLogo station={station} className="p-0.5" />
+                            </div>
+
+                            <div className="flex-1 min-w-0">
+                              <div className="text-[15px] font-bold tracking-tight truncate">
+                                {station.name}
+                              </div>
+                              <div className="text-xs text-stone-500 dark:text-stone-400 mt-0.5 truncate tabular-nums">
+                                {metaLine}
+                              </div>
+                            </div>
+
+                            <div
+                              aria-hidden="true"
+                              className="w-8 h-8 rounded-full flex items-center justify-center shrink-0 text-rose-600 dark:text-rose-400 bg-rose-600/[0.07] dark:bg-rose-500/[0.12]"
+                            >
+                              {isActive && isPlaying && !isBuffering && !isReconnecting ? (
+                                <span className="flex items-end gap-0.5 h-3.5">
+                                  <span className="eq-bar w-0.5 h-2 rounded-full bg-rose-600 dark:bg-rose-400" />
+                                  <span
+                                    className="eq-bar w-0.5 h-3.5 rounded-full bg-rose-600 dark:bg-rose-400"
+                                    style={{ animationDelay: '-0.3s' }}
+                                  />
+                                  <span
+                                    className="eq-bar w-0.5 h-2.5 rounded-full bg-rose-600 dark:bg-rose-400"
+                                    style={{ animationDelay: '-0.6s' }}
+                                  />
+                                </span>
+                              ) : isActive && isPlaying ? (
+                                <span className="w-2.5 h-2.5 rounded-full bg-amber-500 animate-pulse" />
+                              ) : isActive ? (
+                                <Pause className="w-3.5 h-3.5 fill-current" />
+                              ) : (
+                                <Play className="w-3.5 h-3.5 fill-current ml-0.5 opacity-85 group-hover:opacity-100" />
+                              )}
+                            </div>
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={() => toggleFavorite(station)}
+                            aria-label={
+                              isFav
+                                ? `${station.name} favorilerden çıkar`
+                                : `${station.name} favorilere ekle`
+                            }
+                            className={`min-w-[44px] min-h-[44px] flex items-center justify-center rounded-xl transition cursor-pointer shrink-0 ${
+                              isFav
+                                ? 'text-rose-600 dark:text-rose-400'
+                                : 'text-stone-400 hover:text-stone-700 dark:hover:text-stone-200'
+                            }`}
+                          >
+                            <Heart className={`w-5 h-5 ${isFav ? 'fill-current' : ''}`} />
+                          </button>
+
+                          {activeTab === 'favorites' && (
+                            <div className="flex flex-col gap-1 shrink-0">
+                              <button
+                                type="button"
+                                onClick={() => moveFavorite(station.stationuuid, -1)}
+                                aria-label={`${station.name} yukarı taşı`}
+                                className="w-8 h-6 rounded-md bg-stone-100 dark:bg-white/10 hover:bg-stone-200 dark:hover:bg-white/20 flex items-center justify-center cursor-pointer"
+                              >
+                                <ArrowUp className="w-3.5 h-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => moveFavorite(station.stationuuid, 1)}
+                                aria-label={`${station.name} aşağı taşı`}
+                                className="w-8 h-6 rounded-md bg-stone-100 dark:bg-white/10 hover:bg-stone-200 dark:hover:bg-white/20 flex items-center justify-center cursor-pointer"
+                              >
+                                <ArrowDown className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                )
+              ) : filteredStations.length === 0 ? (
+                <div className="rounded-2xl border border-stone-200/90 dark:border-white/[0.08] bg-white dark:bg-[#10131b] p-10 text-center space-y-2">
+                  <h2 className="text-base font-bold">İstasyon bulunamadı</h2>
+                  <p className="text-sm text-stone-500 dark:text-stone-400 max-w-md mx-auto">
+                    Arama kelimeni, şehir seçimini veya müzik türünü değiştirmeyi dene.
+                  </p>
+                </div>
+              ) : (
+                <div className="space-y-5">
+                  {groupedStations.map((group) => (
+                    <div key={group.letter || 'all'}>
+                      {group.letter && (
+                        <div className="flex items-center gap-3 px-0.5 pb-2.5 pt-1">
+                          <span className="w-7 h-7 rounded-lg bg-rose-600/10 dark:bg-rose-500/15 text-rose-600 dark:text-rose-400 font-mono-num text-xs font-bold flex items-center justify-center shrink-0">
+                            {group.letter}
+                          </span>
+                          <div className="h-px flex-1 bg-stone-200/90 dark:bg-white/[0.08]" />
+                          <span className="text-[11px] font-mono-num text-stone-400 dark:text-stone-500">
+                            {group.items.length}
+                          </span>
+                        </div>
+                      )}
+
+                      <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-2.5">
+                        {group.items.map((station) => {
+                          const isActive = currentStation?.stationuuid === station.stationuuid;
+                          const isFav = favoritesSet.has(station.stationuuid);
+                          const primaryTag = station.tags
+                            ? station.tags.split(',')[0].trim()
+                            : '';
+                          const metaParts = [
+                            primaryTag,
+                            station.bitrate ? `${station.bitrate} kbps` : '',
+                            station.state || '',
+                          ].filter(Boolean);
+                          const metaLine = metaParts.join(' · ') || 'Türkiye';
+
+                          return (
+                            <div
+                              key={station.stationuuid}
+                              className={`group flex items-center gap-2.5 rounded-2xl p-3 border transition-colors ${
+                                isActive
+                                  ? 'bg-rose-50/90 dark:bg-rose-500/[0.11] border-rose-500/50 shadow-xs'
+                                  : 'bg-white dark:bg-[#10131b] border-stone-200/90 dark:border-white/[0.08] hover:border-stone-300 dark:hover:border-white/20 shadow-xs'
+                              }`}
+                            >
+                              <button
+                                type="button"
+                                onClick={() => playStation(station)}
+                                className="flex items-center gap-3 flex-1 min-w-0 text-left cursor-pointer min-h-[52px]"
+                              >
+                                <div className="w-13 h-13 rounded-xl overflow-hidden ring-1 ring-black/5 dark:ring-white/10 shrink-0 flex items-center justify-center">
+                                  <StationLogo
+                                    station={station}
+                                    className="p-0.5"
+                                  />
+                                </div>
+
+                                <div className="flex-1 min-w-0">
+                                  <div className="text-[15px] font-bold tracking-tight truncate">
+                                    {station.name}
+                                  </div>
+                                  <div className="text-xs text-stone-500 dark:text-stone-400 mt-0.5 truncate tabular-nums">
+                                    {metaLine}
+                                  </div>
+                                </div>
+
+                                <div
+                                  aria-hidden="true"
+                                  className="w-8 h-8 rounded-full flex items-center justify-center shrink-0 text-rose-600 dark:text-rose-400 bg-rose-600/[0.07] dark:bg-rose-500/[0.12]"
+                                >
+                                  {isActive && isPlaying && !isBuffering && !isReconnecting ? (
+                                    <span className="flex items-end gap-0.5 h-3.5">
+                                      <span className="eq-bar w-0.5 h-2 rounded-full bg-rose-600 dark:bg-rose-400" />
+                                      <span
+                                        className="eq-bar w-0.5 h-3.5 rounded-full bg-rose-600 dark:bg-rose-400"
+                                        style={{ animationDelay: '-0.3s' }}
+                                      />
+                                      <span
+                                        className="eq-bar w-0.5 h-2.5 rounded-full bg-rose-600 dark:bg-rose-400"
+                                        style={{ animationDelay: '-0.6s' }}
+                                      />
+                                    </span>
+                                  ) : isActive && isPlaying ? (
+                                    <span className="w-2.5 h-2.5 rounded-full bg-amber-500 animate-pulse" />
+                                  ) : isActive ? (
+                                    <Pause className="w-3.5 h-3.5 fill-current" />
+                                  ) : (
+                                    <Play className="w-3.5 h-3.5 fill-current ml-0.5 opacity-85 group-hover:opacity-100" />
+                                  )}
+                                </div>
+                              </button>
+
+                              <button
+                                type="button"
+                                onClick={() => toggleFavorite(station)}
+                                aria-label={
+                                  isFav
+                                    ? `${station.name} favorilerden çıkar`
+                                    : `${station.name} favorilere ekle`
+                                }
+                                className={`min-w-[44px] min-h-[44px] flex items-center justify-center rounded-xl transition cursor-pointer shrink-0 ${
+                                  isFav
+                                    ? 'text-rose-600 dark:text-rose-400'
+                                    : 'text-stone-400 hover:text-stone-700 dark:hover:text-stone-200'
+                                }`}
+                              >
+                                <Heart className={`w-5 h-5 ${isFav ? 'fill-current' : ''}`} />
+                              </button>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+        </main>
+      </div>
+
+      {/* Floating / Docked Liquid Glass Mini-Player Deck (Radio only) */}
+      {currentStation && activeTab !== 'tv' && activeTab !== 'youtube' && activeTab !== 'tiktok' && (
+        <div
+          className="fixed z-30 left-3 right-3 lg:left-68 lg:right-6 bottom-[calc(4rem+max(0.5rem,env(safe-area-inset-bottom)))] lg:bottom-4 rounded-2xl bg-white/75 dark:bg-[#10141e]/80 backdrop-blur-2xl text-stone-900 dark:text-white px-3 py-2 shadow-[0_16px_40px_rgba(0,0,0,0.22)] dark:shadow-[0_20px_50px_rgba(0,0,0,0.8)] border border-white/40 dark:border-white/15 flex items-center gap-2.5 transition-all"
+          style={{
+            WebkitBackdropFilter: 'blur(24px)',
+          }}
+        >
+          <button
+            type="button"
+            onClick={() => setFullPlayerOpen(true)}
+            className="flex items-center gap-2.5 flex-1 min-w-0 text-left cursor-pointer"
+          >
+            <div className="w-11 h-11 rounded-2xl overflow-hidden ring-1 ring-black/10 dark:ring-white/20 shrink-0 shadow-sm">
+              <StationLogo
+                station={currentStation}
+                eager
+                className="p-0.5"
+              />
+            </div>
+            <div className="flex-1 min-w-0">
+              <div className="flex items-center gap-1.5 text-[11px] font-semibold text-stone-500 dark:text-stone-400 truncate tabular-nums">
+                {isPlaying && !audioRef.current?.paused && (
+                  <span
+                    className={`w-1.5 h-1.5 rounded-full animate-pulse shrink-0 ${
+                      isBuffering || isReconnecting ? 'bg-amber-500' : 'bg-rose-600'
+                    }`}
+                  />
+                )}
+                <span className="truncate">
+                  {isPlaying && !audioRef.current?.paused ? playerStatusLabel : 'Duraklatıldı'}
+                  {sleepText ? ` · ${sleepText}` : ''}
+                </span>
+              </div>
+              <div className="text-[14px] font-bold tracking-tight truncate">
+                {currentStation.name}
+              </div>
+              {currentSongTitle && (
+                <div className="text-[11px] font-medium text-rose-600 dark:text-rose-400 truncate">
+                  ♪ {currentSongTitle}
+                </div>
+              )}
+            </div>
+          </button>
+
+          {/* Desktop Volume & Quick Actions */}
+          <div className="hidden md:flex items-center gap-2 shrink-0 pr-1">
+            <button
+              type="button"
+              onClick={toggleMute}
+              aria-label={isMuted ? 'Sesi aç' : 'Sessize al'}
+              className="min-w-[40px] min-h-[40px] rounded-full bg-stone-200/50 dark:bg-white/10 hover:bg-stone-200/80 dark:hover:bg-white/20 flex items-center justify-center transition cursor-pointer"
+            >
+              {isMuted || volume === 0 ? (
+                <VolumeX className="w-4 h-4" />
+              ) : (
+                <Volume2 className="w-4 h-4" />
+              )}
+            </button>
+            <input
+              type="range"
+              min={0}
+              max={100}
+              value={isMuted ? 0 : Math.round(volume * 100)}
+              aria-label="Ses seviyesi"
+              onChange={(e) => handleVolumeChange(Number(e.target.value) / 100)}
+              className="w-20 accent-rose-600 cursor-pointer"
+            />
+            <button
+              type="button"
+              onClick={() => setCarModeOpen(true)}
+              aria-label="Sürüş modu"
+              className="min-w-[40px] min-h-[40px] rounded-full bg-stone-200/50 dark:bg-white/10 hover:bg-stone-200/80 dark:hover:bg-white/20 flex items-center justify-center transition cursor-pointer"
+            >
+              <Car className="w-4 h-4" />
+            </button>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => toggleFavorite(currentStation)}
+            aria-label="Favorilere ekle"
+            className={`min-w-[42px] min-h-[42px] rounded-full bg-stone-200/50 dark:bg-white/10 hover:bg-stone-200/80 dark:hover:bg-white/20 flex items-center justify-center transition cursor-pointer shrink-0 ${
+              favoritesSet.has(currentStation.stationuuid)
+                ? 'text-rose-600 dark:text-rose-400'
+                : 'text-stone-600 dark:text-stone-300'
+            }`}
+          >
+            <Heart
+              className={`w-5 h-5 ${
+                favoritesSet.has(currentStation.stationuuid) ? 'fill-current' : ''
+              }`}
+            />
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setSleepSheetOpen(true)}
+            aria-label="Uyku zamanlayıcısı"
+            className={`min-w-[42px] min-h-[42px] rounded-full bg-stone-200/50 dark:bg-white/10 hover:bg-stone-200/80 dark:hover:bg-white/20 flex items-center justify-center transition cursor-pointer shrink-0 ${
+              sleepText ? 'text-rose-600 dark:text-rose-400' : 'text-stone-600 dark:text-stone-300'
+            }`}
+          >
+            <Moon className="w-5 h-5" />
+          </button>
+
+          <button
+            type="button"
+            onClick={togglePlay}
+            aria-label={isPlaying ? 'Duraklat' : 'Oynat'}
+            className="min-w-[48px] min-h-[48px] rounded-full bg-rose-600 hover:bg-rose-500 text-white flex items-center justify-center shadow-lg shadow-rose-600/35 active:scale-95 transition cursor-pointer shrink-0"
+          >
+            {isPlaying ? (
+              <Pause className="w-5 h-5 fill-current" />
+            ) : (
+              <Play className="w-5 h-5 fill-current ml-0.5" />
+            )}
+          </button>
+        </div>
+      )}
+
+      {/* Mobile Liquid Glass Bottom Navigation */}
+      <nav
+        aria-label="Alt menü"
+        className="lg:hidden fixed bottom-[max(0.5rem,env(safe-area-inset-bottom))] left-2 right-2 max-w-lg mx-auto z-20 h-14 rounded-2xl flex items-center justify-between p-1 bg-white/80 dark:bg-[#0c0f16]/85 backdrop-blur-2xl shadow-[0_10px_30px_rgba(0,0,0,0.18)] dark:shadow-[0_12px_40px_rgba(0,0,0,0.75)] border border-white/40 dark:border-white/12"
+        style={{
+          WebkitBackdropFilter: 'blur(24px)',
+        }}
+      >
+        {(
+          [
+            { id: 'all', label: 'Radyo', icon: Radio },
+            { id: 'tv', label: 'TV', icon: Tv },
+            { id: 'youtube', label: 'YouTube', icon: Youtube },
+            { id: 'tiktok', label: 'TikTok', icon: TikTokIcon },
+            { id: 'favorites', label: 'Favori', icon: Heart, badge: favorites.length },
+            { id: 'recent', label: 'Son', icon: Clock },
+            { id: 'settings', label: 'Ayarlar', icon: Settings },
+          ] as { id: TabId; label: string; icon: React.FC<{ className?: string }>; badge?: number }[]
+        ).map((tab) => {
+          const Icon = tab.icon;
+          const active = activeTab === tab.id;
+          return (
+            <button
+              key={tab.id}
+              type="button"
+              onClick={() => {
+                setActiveTab(tab.id);
+                window.scrollTo({ top: 0, behavior: 'smooth' });
+              }}
+              className={`relative flex-1 min-w-0 h-full rounded-xl flex flex-col items-center justify-center gap-0.5 px-0.5 transition-all cursor-pointer active:scale-95 ${
+                active
+                  ? 'text-rose-600 dark:text-rose-400 bg-rose-500/[0.10] dark:bg-rose-500/[0.18] font-bold'
+                  : 'text-stone-500 dark:text-stone-400 hover:text-stone-800 dark:hover:text-stone-200 font-medium'
+              }`}
+            >
+              <div className="relative flex items-center justify-center">
+                <Icon className={`w-5 h-5 transition-transform ${active && tab.id === 'favorites' ? 'fill-current' : ''}`} />
+                {tab.badge !== undefined && tab.badge > 0 && (
+                  <span className="absolute -top-1 -right-2.5 min-w-[15px] h-[15px] px-0.5 rounded-full bg-rose-600 text-white text-[9.5px] leading-[15px] text-center font-bold font-mono-num shadow-xs pointer-events-none">
+                    {tab.badge}
+                  </span>
+                )}
+              </div>
+              <span className="text-[10px] leading-none tracking-tight truncate max-w-full">
+                {tab.label}
+              </span>
+            </button>
+          );
+        })}
+      </nav>
+
+      {/* Live TV Overlay Player */}
+      <TvPlayer
+        channel={currentTvChannel}
+        channels={filteredTvChannels.length > 0 ? filteredTvChannels : tvChannels}
+        isFavorite={currentTvChannel ? favoritesSet.has(`tv:${currentTvChannel.id}`) : false}
+        onClose={() => setCurrentTvChannel(null)}
+        onSelectChannel={openTvChannel}
+        onPrev={() => stepTvChannel(-1)}
+        onNext={() => stepTvChannel(1)}
+        onToggleFavorite={() => toggleTvFavorite(currentTvChannel)}
+      />
+
+      {/* Full Screen Player */}
+      <FullScreenPlayer
+        open={fullPlayerOpen}
+        station={currentStation}
+        isPlaying={isPlaying}
+        isReconnecting={isReconnecting || isBuffering}
+        statusLabel={playerStatusLabel}
+        isFavorite={currentStation ? favoritesSet.has(currentStation.stationuuid) : false}
+        sleepText={sleepText}
+        nowPlayingSong={currentSongTitle}
+        onClose={() => setFullPlayerOpen(false)}
+        onTogglePlay={togglePlay}
+        onPrev={() => stepStation(-1)}
+        onNext={() => stepStation(1)}
+        onToggleFavorite={() => toggleFavorite(currentStation)}
+        onOpenInfo={() => setInfoSheetOpen(true)}
+        onShare={handleShare}
+        onOpenSleep={() => setSleepSheetOpen(true)}
+        onOpenCarMode={() => setCarModeOpen(true)}
+        onOpenSongHistory={() => setSongHistoryOpen(true)}
+      />
+
+      {/* Car / Driving Mode */}
+      <CarMode
+        open={carModeOpen}
+        station={currentStation}
+        presetStations={carPresetStations}
+        isPlaying={isPlaying}
+        isMuted={isMuted}
+        isFavorite={currentStation ? favoritesSet.has(currentStation.stationuuid) : false}
+        nowPlayingSong={currentSongTitle}
+        onClose={() => setCarModeOpen(false)}
+        onSelectStation={playStation}
+        onTogglePlay={togglePlay}
+        onPrev={() => stepStation(-1)}
+        onNext={() => stepStation(1)}
+        onToggleMute={toggleMute}
+        onToggleFavorite={() => toggleFavorite(currentStation)}
+      />
+
+      {/* Sheets */}
+      <SleepTimerSheet
+        open={sleepSheetOpen}
+        onClose={() => setSleepSheetOpen(false)}
+        activeSleepEnd={sleepEnd}
+        onSetSleep={handleSetSleep}
+      />
+
+      <AlarmSheet
+        open={alarmSheetOpen}
+        onClose={() => setAlarmSheetOpen(false)}
+        alarm={alarm}
+        alarmStationName={alarmStationName}
+        currentStation={currentStation}
+        onSaveAlarm={handleSaveAlarm}
+        onClearAlarm={handleClearAlarm}
+      />
+
+      <AddRadioSheet
+        open={addRadioOpen}
+        onClose={() => setAddRadioOpen(false)}
+        customStations={customStations}
+        onAddStation={handleAddCustomRadio}
+        onDeleteStation={handleDeleteCustomRadio}
+      />
+
+      <StatsSheet
+        open={statsSheetOpen}
+        onClose={() => setStatsSheetOpen(false)}
+        stats={stats}
+        onResetStats={() => {
+          const empty: ListeningStats = { total: 0, st: {}, days: {} };
+          setStats(empty);
+          try {
+            localStorage.removeItem('radyo_stats');
+          } catch {
+            // ignore
+          }
+          showToast('İstatistikler sıfırlandı');
+        }}
+      />
+
+      <BackupSheet
+        open={backupSheetOpen}
+        onClose={() => setBackupSheetOpen(false)}
+        onGenerateCode={handleGenerateBackup}
+        onRestoreCode={handleRestoreBackup}
+      />
+
+      <StationInfoSheet
+        open={infoSheetOpen}
+        onClose={() => setInfoSheetOpen(false)}
+        station={currentStation}
+        onCopyUrl={async (url) => {
+          try {
+            await navigator.clipboard.writeText(url);
+            showToast('Yayın adresi kopyalandı');
+          } catch {
+            showToast('Kopyalama başarısız');
+          }
+        }}
+      />
+
+
+      <SongHistorySheet
+        open={songHistoryOpen}
+        onClose={() => setSongHistoryOpen(false)}
+        history={songHistory}
+        onCopySong={async (song) => {
+          try {
+            await navigator.clipboard.writeText(song);
+            showToast('Şarkı adı kopyalandı');
+          } catch {
+            showToast('Kopyalama başarısız');
+          }
+        }}
+        onClearHistory={() => {
+          setSongHistory([]);
+          try {
+            localStorage.removeItem('radyo_song_history');
+          } catch {
+            // ignore
+          }
+          showToast('Şarkı geçmişi temizlendi');
+        }}
+      />
+
+      {/* Toast Notification */}
+      {toastMessage && (
+        <div
+          role="status"
+          className="fixed left-1/2 -translate-x-1/2 bottom-[calc(8.2rem+max(0.5rem,env(safe-area-inset-bottom)))] lg:bottom-24 z-[60] max-w-[90vw] truncate rounded-full bg-slate-900 dark:bg-white text-white dark:text-slate-900 px-5 py-2.5 text-sm font-semibold shadow-xl"
+        >
+          {toastMessage}
+        </div>
+      )}
+
+      {/* Hidden Audio Element */}
+      <audio ref={audioRef} preload="none" playsInline />
+    </div>
+  );
+}
