@@ -7,13 +7,12 @@ import {
   Clock,
   ExternalLink,
   Flame,
+  GalleryVerticalEnd,
   History,
   Loader2,
-  Music2,
   Play,
   RefreshCw,
   Search,
-  Share2,
   Trash2,
   Users,
   X,
@@ -24,6 +23,7 @@ import type {
   TikTokVideoItem,
 } from '../types/radio';
 import { TikTokIcon } from './TikTokIcon';
+import { TikTokSwipePlayer } from './TikTokSwipePlayer';
 
 interface TikTokViewProps {
   onBeforePlay: () => void;
@@ -49,19 +49,6 @@ const TT_CATEGORIES: TtCategory[] = [
   { id: 'subs', label: 'Takip Edilenler' },
   { id: 'saved', label: 'Kaydedilenler' },
   { id: 'history', label: 'Geçmiş' },
-];
-
-const FEATURED_TR_CREATORS: Array<{ username: string; nickname: string; topic: string }> = [
-  { username: 'cznburak', nickname: 'CZN Burak', topic: 'Yemek' },
-  { username: 'nusr_et', nickname: 'Nusr_et', topic: 'Gastronomi' },
-  { username: 'reynmen', nickname: 'Reynmen', topic: 'Müzik' },
-  { username: 'hadise', nickname: 'Hadise', topic: 'Müzik' },
-  { username: 'aleynatilki', nickname: 'Aleyna Tilki', topic: 'Müzik' },
-  { username: 'orkunisitmak', nickname: 'Orkun Işıtmak', topic: 'Eğlence' },
-  { username: 'demetakalin', nickname: 'Demet Akalın', topic: 'Müzik' },
-  { username: 'edis', nickname: 'Edis', topic: 'Müzik' },
-  { username: 'tarkan', nickname: 'Tarkan', topic: 'Müzik' },
-  { username: 'muratboz', nickname: 'Murat Boz', topic: 'Müzik' },
 ];
 
 const TT_SAVED_KEY = 'radyo_tiktok_saved';
@@ -209,10 +196,6 @@ export const TikTokView: React.FC<TikTokViewProps> = ({
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const [activeVideo, setActiveVideo] = useState<TikTokVideoItem | null>(null);
-  const [resolvedPlayUrl, setResolvedPlayUrl] = useState<string>('');
-  const [useEmbedFallback, setUseEmbedFallback] = useState(false);
-  const [resolvingVideo, setResolvingVideo] = useState(false);
-  const videoErrorRetriedRef = useRef(false);
 
   const [activeUsername, setActiveUsername] = useState<string | null>(null);
   const [accountDetails, setAccountDetails] = useState<TikTokAccountDetails | null>(null);
@@ -423,7 +406,7 @@ export const TikTokView: React.FC<TikTokViewProps> = ({
     try {
       let step = 0;
       while (
-        step < 35 &&
+        step < 250 &&
         accountRequestKeyRef.current === reqKey &&
         accountDetailsRef.current?.nextCursor
       ) {
@@ -477,22 +460,29 @@ export const TikTokView: React.FC<TikTokViewProps> = ({
     loadMoreAccountVideos,
   ]);
 
+  const recordHistory = useCallback((video: TikTokVideoItem) => {
+    setWatchHistory((prev) => {
+      const next = [video, ...prev.filter((v) => v.id !== video.id)].slice(0, 40);
+      writeStoredList(TT_HISTORY_KEY, next);
+      return next;
+    });
+  }, []);
+
   const handlePlay = useCallback(
     (video: TikTokVideoItem) => {
       onBeforePlay();
-      videoErrorRetriedRef.current = false;
-      setUseEmbedFallback(false);
-      setResolvingVideo(false);
-      setResolvedPlayUrl(video.playUrl);
       setActiveVideo(video);
-      setWatchHistory((prev) => {
-        const next = [video, ...prev.filter((v) => v.id !== video.id)].slice(0, 40);
-        writeStoredList(TT_HISTORY_KEY, next);
-        return next;
-      });
-      window.scrollTo({ top: 0, behavior: 'smooth' });
+      recordHistory(video);
     },
-    [onBeforePlay]
+    [onBeforePlay, recordHistory]
+  );
+
+  const handleSwipeVideoChange = useCallback(
+    (video: TikTokVideoItem) => {
+      onBeforePlay();
+      recordHistory(video);
+    },
+    [onBeforePlay, recordHistory]
   );
 
   useEffect(() => {
@@ -501,34 +491,6 @@ export const TikTokView: React.FC<TikTokViewProps> = ({
       onClearInitialVideo?.();
     }
   }, [initialVideo, handlePlay, onClearInitialVideo]);
-
-  const handleVideoStreamError = useCallback(async () => {
-    if (!activeVideo) return;
-    if (videoErrorRetriedRef.current) {
-      setUseEmbedFallback(true);
-      return;
-    }
-    videoErrorRetriedRef.current = true;
-    setResolvingVideo(true);
-    try {
-      const res = await fetch(
-        `/api/tiktok/resolve?id=${encodeURIComponent(activeVideo.id)}&author=${encodeURIComponent(
-          activeVideo.author
-        )}`
-      );
-      if (!res.ok) throw new Error('Resolve failed');
-      const data = (await res.json()) as { video?: TikTokVideoItem };
-      if (data.video?.playUrl) {
-        setResolvedPlayUrl(data.video.playUrl);
-      } else {
-        setUseEmbedFallback(true);
-      }
-    } catch {
-      setUseEmbedFallback(true);
-    } finally {
-      setResolvingVideo(false);
-    }
-  }, [activeVideo]);
 
   const openAccount = useCallback((username?: string) => {
     const clean = username?.replace(/^@/, '').trim();
@@ -653,12 +615,32 @@ export const TikTokView: React.FC<TikTokViewProps> = ({
       ? watchHistory
       : videos;
 
-  const upNextVideos = useMemo(() => {
-    const pool = accountDetails && activeUsername ? sortedAccountVideos : displayedVideos;
-    return pool.filter((v) => v.id !== activeVideo?.id).slice(0, 15);
-  }, [accountDetails, activeUsername, sortedAccountVideos, displayedVideos, activeVideo?.id]);
+  const swipeQueue = useMemo(() => {
+    const base = accountDetails && activeUsername ? sortedAccountVideos : displayedVideos;
+    if (!activeVideo) return base;
+    if (base.some((v) => v.id === activeVideo.id)) return base;
+    return [activeVideo, ...base];
+  }, [accountDetails, activeUsername, sortedAccountVideos, displayedVideos, activeVideo]);
 
-  const showAccountsInSearch =
+  const swipeHasMore = Boolean(
+    accountDetails && activeUsername
+      ? accountDetails.nextCursor
+      : feedNextCursor &&
+          !customQuery?.startsWith('http') &&
+          activeCategory !== 'saved' &&
+          activeCategory !== 'history' &&
+          activeCategory !== 'subs'
+  );
+
+  const handleSwipeLoadMore = useCallback(() => {
+    if (accountDetails && activeUsername) {
+      void loadMoreAccountVideos();
+    } else {
+      void loadMoreFeedVideos();
+    }
+  }, [accountDetails, activeUsername, loadMoreAccountVideos, loadMoreFeedVideos]);
+
+  const showAccountsInFeed =
     Boolean(customQuery) && accounts.length > 0 && searchFilter !== 'videos';
   const showVideosInFeed = !customQuery || searchFilter !== 'accounts';
 
@@ -742,200 +724,27 @@ export const TikTokView: React.FC<TikTokViewProps> = ({
         })}
       </div>
 
-      {/* WATCH MODE: TikTok Vertical Video Player */}
-      {activeVideo ? (
-        <div className="space-y-4">
-          <div className="flex items-center justify-between gap-2">
-            <button
-              type="button"
-              onClick={() => setActiveVideo(null)}
-              className="min-h-[40px] px-3.5 rounded-xl bg-white dark:bg-[#10131b] border border-stone-200/90 dark:border-white/[0.08] text-xs font-semibold inline-flex items-center gap-2 hover:bg-stone-50 dark:hover:bg-white/[0.06] transition cursor-pointer"
-            >
-              <ArrowLeft className="w-4 h-4" />
-              <span>{activeUsername ? `@${activeUsername} hesabına dön` : 'Akışa dön'}</span>
-            </button>
+      {/* SWIPE MODE OVERLAY: Full-screen TikTok Vertical Swipe Player */}
+      {activeVideo && (
+        <TikTokSwipePlayer
+          videos={swipeQueue}
+          startVideoId={activeVideo.id}
+          contextLabel={activeUsername ? `@${activeUsername}` : 'Akışa dön'}
+          hasMore={swipeHasMore}
+          loadingMore={activeUsername ? loadingMoreAccount : loadingMoreFeed}
+          onLoadMore={handleSwipeLoadMore}
+          onClose={() => setActiveVideo(null)}
+          onSelectAccount={(username) => openAccount(username)}
+          onVideoChange={handleSwipeVideoChange}
+          isSaved={isSaved}
+          isFollowing={isFollowing}
+          onToggleSave={toggleSave}
+          onToggleFollow={toggleFollow}
+          onShare={handleShareVideo}
+        />
+      )}
 
-            {!useEmbedFallback && (
-              <button
-                type="button"
-                onClick={() => setUseEmbedFallback(true)}
-                className="min-h-[40px] px-3.5 rounded-xl bg-white dark:bg-[#10131b] border border-stone-200/90 dark:border-white/[0.08] text-xs font-semibold hover:bg-stone-50 dark:hover:bg-white/[0.06] transition cursor-pointer"
-              >
-                TikTok Oynatıcıya Geç
-              </button>
-            )}
-          </div>
-
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
-            <div className="lg:col-span-5 flex justify-center">
-              <div className="w-full max-w-[380px] aspect-[9/16] rounded-2xl overflow-hidden bg-black ring-1 ring-black/10 dark:ring-white/10 shadow-2xl relative">
-                {resolvingVideo ? (
-                  <div className="w-full h-full flex flex-col items-center justify-center gap-2 text-stone-300">
-                    <Loader2 className="w-7 h-7 animate-spin" />
-                    <span className="text-xs font-semibold">Video yükleniyor…</span>
-                  </div>
-                ) : useEmbedFallback ? (
-                  <iframe
-                    key={`tt-embed-${activeVideo.id}`}
-                    src={`https://www.tiktok.com/embed/v2/${encodeURIComponent(activeVideo.id)}?lang=tr-TR`}
-                    title={activeVideo.title}
-                    allow="autoplay; encrypted-media; fullscreen"
-                    allowFullScreen
-                    className="w-full h-full border-0 bg-black"
-                  />
-                ) : (
-                  <video
-                    key={`${activeVideo.id}-${resolvedPlayUrl}`}
-                    src={`/api/tiktok/stream?url=${encodeURIComponent(resolvedPlayUrl)}`}
-                    poster={activeVideo.cover || undefined}
-                    controls
-                    autoPlay
-                    playsInline
-                    loop
-                    onError={() => void handleVideoStreamError()}
-                    className="w-full h-full object-contain bg-black"
-                  />
-                )}
-              </div>
-            </div>
-
-            <div className="lg:col-span-7 space-y-4">
-              <div className="rounded-2xl border border-stone-200/90 dark:border-white/[0.08] bg-white dark:bg-[#10131b] p-4 sm:p-5 space-y-4">
-                <div className="flex flex-wrap items-center justify-between gap-3">
-                  <button
-                    type="button"
-                    onClick={() => openAccount(activeVideo.author)}
-                    className="flex items-center gap-3 min-w-0 text-left cursor-pointer hover:opacity-85 transition"
-                  >
-                    <AccountAvatar
-                      name={activeVideo.authorNickname || activeVideo.author}
-                      src={activeVideo.authorAvatar}
-                      sizeClass="w-11 h-11"
-                    />
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-1.5">
-                        <span className="text-sm font-bold truncate">
-                          {activeVideo.authorNickname || activeVideo.author}
-                        </span>
-                        {activeVideo.verified && (
-                          <CheckCircle2 className="w-3.5 h-3.5 text-sky-500 shrink-0" />
-                        )}
-                      </div>
-                      <div className="text-xs text-stone-500 dark:text-stone-400 truncate">
-                        @{activeVideo.author} · Tüm videolarını gör
-                      </div>
-                    </div>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() =>
-                      toggleFollow({
-                        id: activeVideo.author,
-                        username: activeVideo.author,
-                        nickname: activeVideo.authorNickname || activeVideo.author,
-                        avatar: activeVideo.authorAvatar || '',
-                        verified: activeVideo.verified,
-                      })
-                    }
-                    className={`min-h-[38px] px-4 rounded-full text-xs font-bold transition cursor-pointer shrink-0 ${
-                      isFollowing(activeVideo.author)
-                        ? 'bg-stone-200 dark:bg-white/15 text-stone-900 dark:text-white'
-                        : 'bg-rose-600 text-white hover:bg-rose-500'
-                    }`}
-                  >
-                    {isFollowing(activeVideo.author) ? 'Takip ediliyor' : 'Takip et'}
-                  </button>
-                </div>
-
-                <h1 className="text-base sm:text-lg font-bold leading-snug text-balance">
-                  {activeVideo.title}
-                </h1>
-
-                {activeVideo.musicTitle && (
-                  <div className="flex items-center gap-2 text-xs text-stone-600 dark:text-stone-300">
-                    <Music2 className="w-3.5 h-3.5 shrink-0 text-rose-500" />
-                    <span className="truncate">{activeVideo.musicTitle}</span>
-                  </div>
-                )}
-
-                <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs font-semibold text-stone-500 dark:text-stone-400 tabular-nums">
-                  {activeVideo.plays ? <span>{formatCompactCount(activeVideo.plays)} izlenme</span> : null}
-                  {activeVideo.likes ? <span>· {formatCompactCount(activeVideo.likes)} beğeni</span> : null}
-                  {activeVideo.comments ? <span>· {formatCompactCount(activeVideo.comments)} yorum</span> : null}
-                  {activeVideo.shares ? <span>· {formatCompactCount(activeVideo.shares)} paylaşım</span> : null}
-                </div>
-
-                <div className="flex flex-wrap items-center gap-2 pt-1">
-                  <button
-                    type="button"
-                    onClick={() => toggleSave(activeVideo)}
-                    className={`min-h-[40px] px-3.5 rounded-full text-xs font-semibold flex items-center gap-1.5 transition cursor-pointer ${
-                      isSaved(activeVideo.id)
-                        ? 'bg-rose-600 text-white'
-                        : 'bg-stone-100 dark:bg-white/[0.08] hover:bg-stone-200 dark:hover:bg-white/[0.15]'
-                    }`}
-                  >
-                    <Bookmark className={`w-4 h-4 ${isSaved(activeVideo.id) ? 'fill-current' : ''}`} />
-                    <span>{isSaved(activeVideo.id) ? 'Kaydedildi' : 'Kaydet'}</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => handleShareVideo(activeVideo)}
-                    className="min-h-[40px] px-3.5 rounded-full bg-stone-100 dark:bg-white/[0.08] hover:bg-stone-200 dark:hover:bg-white/[0.15] text-xs font-semibold flex items-center gap-1.5 transition cursor-pointer"
-                  >
-                    <Share2 className="w-4 h-4" />
-                    <span>Paylaş</span>
-                  </button>
-
-                  <a
-                    href={`https://www.tiktok.com/@${encodeURIComponent(
-                      activeVideo.author
-                    )}/video/${encodeURIComponent(activeVideo.id)}`}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="min-h-[40px] px-3.5 rounded-full bg-stone-100 dark:bg-white/[0.08] hover:bg-stone-200 dark:hover:bg-white/[0.15] text-xs font-semibold flex items-center gap-1.5 transition"
-                  >
-                    <ExternalLink className="w-4 h-4" />
-                    <span>TikTok&apos;ta Aç</span>
-                  </a>
-                </div>
-              </div>
-
-              {/* Up Next Videos */}
-              {upNextVideos.length > 0 && (
-                <section aria-label="Sıradaki TikTok videoları" className="space-y-2.5">
-                  <h2 className="text-sm font-bold tracking-tight px-0.5">Sıradaki videolar</h2>
-                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
-                    {upNextVideos.slice(0, 6).map((item) => (
-                      <button
-                        key={item.id}
-                        type="button"
-                        onClick={() => handlePlay(item)}
-                        className="group text-left space-y-1.5 cursor-pointer"
-                      >
-                        <div className="relative aspect-[9/16] w-full rounded-xl overflow-hidden bg-stone-900 ring-1 ring-black/5 dark:ring-white/[0.08]">
-                          <VideoCover item={item} />
-                          <div className="pointer-events-none absolute inset-x-0 bottom-0 h-16 bg-gradient-to-t from-black/80 via-black/30 to-transparent" />
-                          {item.plays ? (
-                            <span className="absolute bottom-1.5 left-2 text-[11px] font-bold text-white tabular-nums">
-                              {formatCompactCount(item.plays)}
-                            </span>
-                          ) : null}
-                        </div>
-                        <div className="text-xs font-bold leading-snug line-clamp-2 group-hover:text-rose-600 dark:group-hover:text-rose-400 transition-colors">
-                          {item.title}
-                        </div>
-                      </button>
-                    ))}
-                  </div>
-                </section>
-              )}
-            </div>
-          </div>
-        </div>
-      ) : activeUsername ? (
+      {activeUsername ? (
         /* TIKTOK ACCOUNT PAGE VIEW */
         <div className="space-y-4">
           <div className="flex items-center justify-between">
@@ -1064,7 +873,17 @@ export const TikTokView: React.FC<TikTokViewProps> = ({
                     )
                   </div>
 
-                  <div className="flex items-center gap-1.5 shrink-0" role="group" aria-label="Video sıralaması">
+                  <div className="flex flex-wrap items-center gap-1.5 shrink-0" role="group" aria-label="Video sıralaması">
+                    {sortedAccountVideos.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => handlePlay(sortedAccountVideos[0])}
+                        className="min-h-[38px] px-3.5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold inline-flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap"
+                      >
+                        <GalleryVerticalEnd className="w-3.5 h-3.5" />
+                        <span>Kaydırarak İzle</span>
+                      </button>
+                    )}
                     <button
                       type="button"
                       onClick={() => setAccountSort('latest')}
@@ -1292,40 +1111,6 @@ export const TikTokView: React.FC<TikTokViewProps> = ({
             </div>
           )}
 
-          {/* Quick Turkish TikTok Accounts Strip on Discover */}
-          {activeCategory === 'discover' && !customQuery && (
-            <section aria-label="Popüler TikTok hesapları" className="space-y-2">
-              <div className="flex items-center justify-between px-0.5">
-                <h2 className="text-xs font-bold uppercase tracking-wider text-stone-500 dark:text-stone-400">
-                  Popüler Türk Hesapları
-                </h2>
-                <span className="text-xs text-stone-400 dark:text-stone-500">
-                  Tüm videoları gör
-                </span>
-              </div>
-              <div className="flex items-stretch gap-2.5 overflow-x-auto no-scrollbar pb-1">
-                {FEATURED_TR_CREATORS.map((creator) => (
-                  <button
-                    key={creator.username}
-                    type="button"
-                    onClick={() => openAccount(creator.username)}
-                    className="shrink-0 flex items-center gap-2.5 px-3.5 py-2.5 rounded-2xl border border-stone-200/90 dark:border-white/[0.08] bg-white dark:bg-[#10131b] hover:border-rose-500/40 transition cursor-pointer text-left min-h-[54px]"
-                  >
-                    <AccountAvatar name={creator.nickname} sizeClass="w-9 h-9" />
-                    <div className="min-w-0">
-                      <div className="text-xs font-bold tracking-tight truncate">
-                        {creator.nickname}
-                      </div>
-                      <div className="text-[11px] text-stone-500 dark:text-stone-400 truncate">
-                        @{creator.username} · {creator.topic}
-                      </div>
-                    </div>
-                  </button>
-                ))}
-              </div>
-            </section>
-          )}
-
           {/* FOLLOWED ACCOUNTS TAB */}
           {activeCategory === 'subs' && !customQuery ? (
             followedAccounts.length === 0 ? (
@@ -1400,10 +1185,10 @@ export const TikTokView: React.FC<TikTokViewProps> = ({
           ) : (
             <div className="space-y-6">
               {/* MATCHING ACCOUNTS IN SEARCH */}
-              {showAccountsInSearch && (
-                <section aria-label="Eşleşen TikTok hesapları" className="space-y-2.5">
+              {showAccountsInFeed && (
+                <section aria-label="Eşleşen TikTok hesapları" className="space-y-3">
                   <h2 className="text-xs font-bold uppercase tracking-wider text-stone-500 dark:text-stone-400 px-0.5">
-                    TikTok Hesapları
+                    Bulunan Hesaplar ({accounts.length})
                   </h2>
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                     {accounts.map((acc) => {
@@ -1491,7 +1276,20 @@ export const TikTokView: React.FC<TikTokViewProps> = ({
                   </div>
                 ) : (
                   <div className="space-y-4">
-                    <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-3.5">
+                    <div className="flex items-center justify-between gap-2 px-0.5">
+                      <span className="text-xs font-bold uppercase tracking-wider text-stone-500 dark:text-stone-400 tabular-nums">
+                        Videolar ({displayedVideos.length})
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => handlePlay(displayedVideos[0])}
+                        className="min-h-[38px] px-3.5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold inline-flex items-center gap-1.5 shadow-xs transition cursor-pointer whitespace-nowrap"
+                      >
+                        <GalleryVerticalEnd className="w-3.5 h-3.5" />
+                        <span>Kaydırarak İzle</span>
+                      </button>
+                    </div>
+                    <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-3.5 sm:gap-4">
                       {displayedVideos.map((video) => {
                         const saved = isSaved(video.id);
                         const dur = formatDuration(video.duration);
@@ -1500,11 +1298,11 @@ export const TikTokView: React.FC<TikTokViewProps> = ({
                             <button
                               type="button"
                               onClick={() => handlePlay(video)}
-                              className="relative aspect-[9/16] w-full rounded-2xl overflow-hidden bg-stone-900 cursor-pointer text-left ring-1 ring-black/5 dark:ring-white/[0.08]"
+                              className="relative aspect-[9/16] w-full rounded-2xl overflow-hidden bg-stone-900 cursor-pointer text-left ring-1 ring-black/10 dark:ring-white/[0.1] shadow-sm group-hover:shadow-md transition"
                             >
                               <VideoCover item={video} />
-                              <div className="pointer-events-none absolute inset-x-0 bottom-0 h-20 bg-gradient-to-t from-black/80 via-black/30 to-transparent" />
-                              <div className="absolute bottom-2 left-2.5 right-2.5 flex items-center justify-between gap-1 text-[11px] font-bold text-white tabular-nums">
+                              <div className="pointer-events-none absolute inset-x-0 bottom-0 h-24 bg-gradient-to-t from-black/85 via-black/35 to-transparent" />
+                              <div className="absolute bottom-2.5 left-2.5 right-2.5 flex items-center justify-between gap-1 text-[11px] font-bold text-white tabular-nums drop-shadow">
                                 <span className="inline-flex items-center gap-1 truncate">
                                   <Play className="w-3 h-3 fill-current shrink-0" />
                                   <span>{formatCompactCount(video.plays) || 'İzle'}</span>

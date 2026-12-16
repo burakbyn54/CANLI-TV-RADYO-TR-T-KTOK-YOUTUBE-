@@ -7,6 +7,7 @@ import {
   Clock,
   ExternalLink,
   Flame,
+  GalleryVerticalEnd,
   History,
   Loader2,
   Maximize2,
@@ -26,6 +27,7 @@ import type {
   YouTubeVideoItem,
   YouTubeWatchDetails,
 } from '../types/radio';
+import { YouTubeSwipePlayer } from './YouTubeSwipePlayer';
 
 interface YouTubeViewProps {
   onBeforePlay: () => void;
@@ -41,7 +43,8 @@ interface YtCategory {
 }
 
 const YT_CATEGORIES: YtCategory[] = [
-  { id: 'all', label: 'Tümü', query: 'Türkiye popüler videolar müzik haber' },
+  { id: 'all', label: 'Tümü', query: 'Türkiye gündem müzik spor belgesel' },
+  { id: 'shorts', label: 'Shorts', query: 'Türkiye komedi eğlence #shorts' },
   { id: 'live', label: 'Canlı', query: 'Türkiye canlı tv yayın haber' },
   { id: 'music', label: 'Müzik', query: 'Türkçe pop müzik hit 2026' },
   { id: 'news', label: 'Haberler', query: 'Türkiye son dakika haber canlı' },
@@ -106,23 +109,30 @@ function extractYouTubeId(input: string): string | null {
 }
 
 function extractYouTubeChannelId(input: string): string | null {
-  const trimmed = input.trim();
-  if (/^@[a-zA-Z0-9_.-]{2,40}$/.test(trimmed)) return trimmed;
-  if (/^UC[a-zA-Z0-9_-]{20,26}$/.test(trimmed)) return trimmed;
-  if (/^(c|user)\/[a-zA-Z0-9_.-]{2,60}$/i.test(trimmed)) return trimmed;
+  let trimmed = input.trim();
   try {
-    const url = new URL(trimmed);
+    if (trimmed.includes('%')) trimmed = decodeURIComponent(trimmed);
+  } catch {
+    // keep raw trimmed
+  }
+  if (/^@[\p{L}\p{N}_.-]{2,60}$/u.test(trimmed)) return trimmed;
+  if (/^UC[a-zA-Z0-9_-]{20,26}$/.test(trimmed)) return trimmed;
+  if (/^(c|user)\/[\p{L}\p{N}_.-]{2,80}$/iu.test(trimmed)) return trimmed;
+  try {
+    const url = new URL(input.trim());
     const host = url.hostname.toLowerCase();
     if (host.includes('youtube.com')) {
       const parts = url.pathname.split('/').filter(Boolean);
-      if (parts[0]?.startsWith('@') && /^@[a-zA-Z0-9_.-]{2,40}$/.test(parts[0])) {
-        return parts[0];
+      const p0 = parts[0] ? decodeURIComponent(parts[0]) : '';
+      const p1 = parts[1] ? decodeURIComponent(parts[1]) : '';
+      if (p0.startsWith('@') && /^@[\p{L}\p{N}_.-]{2,60}$/u.test(p0)) {
+        return p0;
       }
-      if (parts[0] === 'channel' && parts[1] && /^UC[a-zA-Z0-9_-]{20,26}$/.test(parts[1])) {
-        return parts[1];
+      if (p0 === 'channel' && p1 && /^UC[a-zA-Z0-9_-]{20,26}$/.test(p1)) {
+        return p1;
       }
-      if ((parts[0] === 'c' || parts[0] === 'user') && parts[1] && /^[a-zA-Z0-9_.-]{2,60}$/.test(parts[1])) {
-        return `${parts[0]}/${parts[1]}`;
+      if ((p0 === 'c' || p0 === 'user') && p1 && /^[\p{L}\p{N}_.-]{2,80}$/u.test(p1)) {
+        return `${p0}/${p1}`;
       }
     }
   } catch {
@@ -207,10 +217,13 @@ export const YouTubeView: React.FC<YouTubeViewProps> = ({
 
   const [items, setItems] = useState<YouTubeVideoItem[]>([]);
   const [channels, setChannels] = useState<YouTubeChannelItem[]>([]);
+  const [feedNextCursor, setFeedNextCursor] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
+  const [loadingMoreFeed, setLoadingMoreFeed] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const [activeVideo, setActiveVideo] = useState<YouTubeVideoItem | null>(null);
+  const [swipeMode, setSwipeMode] = useState(false);
   const [watchDetails, setWatchDetails] = useState<YouTubeWatchDetails | null>(null);
   const [watchLoading, setWatchLoading] = useState(false);
   const [theaterMode, setTheaterMode] = useState(false);
@@ -277,24 +290,62 @@ export const YouTubeView: React.FC<YouTubeViewProps> = ({
     return () => window.clearTimeout(timer);
   }, [searchInput]);
 
-  const fetchResults = useCallback(async (query: string) => {
+  const fetchResults = useCallback(async (query: string, shortsOnly = false) => {
     setLoading(true);
     setErrorMsg(null);
+    setFeedNextCursor(null);
     try {
-      const res = await fetch(`/api/youtube/search?q=${encodeURIComponent(query)}`);
+      const modeParam = shortsOnly ? '&mode=shorts' : '';
+      const res = await fetch(`/api/youtube/search?q=${encodeURIComponent(query)}${modeParam}`);
       if (!res.ok) throw new Error('HTTP error');
       const data = (await res.json()) as {
         items?: YouTubeVideoItem[];
         channels?: YouTubeChannelItem[];
+        nextCursor?: string | null;
       };
       setItems(Array.isArray(data.items) ? data.items : []);
       setChannels(Array.isArray(data.channels) ? data.channels : []);
+      setFeedNextCursor(data.nextCursor ?? null);
     } catch {
       setErrorMsg('YouTube içerikleri şu an yüklenemedi. Tekrar dene.');
     } finally {
       setLoading(false);
     }
   }, []);
+
+  const loadMoreFeedItems = useCallback(async () => {
+    if (!feedNextCursor || loadingMoreFeed) return;
+    setLoadingMoreFeed(true);
+    try {
+      const res = await fetch(`/api/youtube/search?cursor=${encodeURIComponent(feedNextCursor)}`);
+      if (!res.ok) {
+        setFeedNextCursor(null);
+        return;
+      }
+      const data = (await res.json()) as {
+        items?: YouTubeVideoItem[];
+        channels?: YouTubeChannelItem[];
+        nextCursor?: string | null;
+      };
+      const incomingItems = Array.isArray(data.items) ? data.items : [];
+      const incomingChannels = Array.isArray(data.channels) ? data.channels : [];
+      setItems((prev) => {
+        const seen = new Set(prev.map((v) => v.id));
+        return [...prev, ...incomingItems.filter((v) => !seen.has(v.id))];
+      });
+      if (incomingChannels.length > 0) {
+        setChannels((prev) => {
+          const seen = new Set(prev.map((c) => c.id));
+          return [...prev, ...incomingChannels.filter((c) => !seen.has(c.id))];
+        });
+      }
+      setFeedNextCursor(data.nextCursor ?? null);
+    } catch {
+      // ignore transient pagination errors
+    } finally {
+      setLoadingMoreFeed(false);
+    }
+  }, [feedNextCursor, loadingMoreFeed]);
 
   useEffect(() => {
     if ((activeCategory === 'saved' || activeCategory === 'history' || activeCategory === 'subs') && !customQuery) {
@@ -304,7 +355,8 @@ export const YouTubeView: React.FC<YouTubeViewProps> = ({
     }
     const cat = YT_CATEGORIES.find((c) => c.id === activeCategory);
     const query = customQuery || cat?.query || YT_CATEGORIES[0].query;
-    void fetchResults(query);
+    const shortsOnly = !customQuery && activeCategory === 'shorts';
+    void fetchResults(query, shortsOnly);
   }, [activeCategory, customQuery, fetchResults]);
 
   // Fetch watch details & related videos when activeVideo changes
@@ -359,7 +411,11 @@ export const YouTubeView: React.FC<YouTubeViewProps> = ({
     setLoadingAllChannel(false);
     setChannelLoadMoreError(null);
     setChannelDetails((prev) =>
-      prev && prev.id === activeChannelId ? prev : null
+      prev &&
+      (prev.id === activeChannelId ||
+        prev.handle?.toLowerCase() === activeChannelId.toLowerCase())
+        ? prev
+        : null
     );
 
     fetch(
@@ -456,7 +512,7 @@ export const YouTubeView: React.FC<YouTubeViewProps> = ({
     try {
       let step = 0;
       while (
-        step < 35 &&
+        step < 200 &&
         channelRequestKeyRef.current === reqKey &&
         channelDetailsRef.current?.nextCursor
       ) {
@@ -515,21 +571,42 @@ export const YouTubeView: React.FC<YouTubeViewProps> = ({
       ? savedVideos
       : activeCategory === 'history' && !customQuery
       ? watchHistory
+      : activeCategory === 'shorts' && !customQuery
+      ? items.filter((v) => v.isShort)
       : items;
 
+  const recordHistory = useCallback((video: YouTubeVideoItem) => {
+    setWatchHistory((prev) => {
+      const next = [video, ...prev.filter((v) => v.id !== video.id)].slice(0, 40);
+      writeStoredList(HISTORY_STORAGE_KEY, next);
+      return next;
+    });
+  }, []);
+
   const handlePlay = useCallback(
-    (video: YouTubeVideoItem) => {
+    (video: YouTubeVideoItem, forceSwipe?: boolean) => {
       onBeforePlay();
+      const shouldSwipe =
+        typeof forceSwipe === 'boolean'
+          ? forceSwipe
+          : Boolean(video.isShort || (activeChannelId && channelTab === 'shorts'));
+      setSwipeMode(shouldSwipe);
       setActiveVideo(video);
       setShowSuggestions(false);
-      setWatchHistory((prev) => {
-        const next = [video, ...prev.filter((v) => v.id !== video.id)].slice(0, 40);
-        writeStoredList(HISTORY_STORAGE_KEY, next);
-        return next;
-      });
-      window.scrollTo({ top: 0, behavior: 'smooth' });
+      recordHistory(video);
+      if (!shouldSwipe) {
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+      }
     },
-    [onBeforePlay]
+    [onBeforePlay, activeChannelId, channelTab, recordHistory]
+  );
+
+  const handleSwipeVideoChange = useCallback(
+    (video: YouTubeVideoItem) => {
+      onBeforePlay();
+      recordHistory(video);
+    },
+    [onBeforePlay, recordHistory]
   );
 
   useEffect(() => {
@@ -541,6 +618,7 @@ export const YouTubeView: React.FC<YouTubeViewProps> = ({
 
   const openChannel = useCallback((channelId?: string) => {
     if (!channelId) return;
+    setSwipeMode(false);
     setActiveVideo(null);
     setShowSuggestions(false);
     setChannelTab('videos');
@@ -650,8 +728,28 @@ export const YouTubeView: React.FC<YouTubeViewProps> = ({
       ? watchDetails.related
       : displayedItems.filter((v) => v.id !== activeVideo?.id);
 
-  const showChannelsInFeed = Boolean(customQuery) && channels.length > 0 && searchFilter !== 'videos';
+  const swipeBaseList =
+    activeChannelId && channelDetails
+      ? channelDetails.videos
+      : displayedItems.length > 0
+      ? displayedItems
+      : upNextList;
+
+  const swipeQueue =
+    activeVideo && !swipeBaseList.some((v) => v.id === activeVideo.id)
+      ? [activeVideo, ...swipeBaseList]
+      : swipeBaseList;
+
+  const showChannelsInFeed =
+    Boolean(customQuery) && channels.length > 0 && searchFilter !== 'videos';
   const showVideosInFeed = !customQuery || searchFilter !== 'channels';
+  const isShortsFeedView =
+    (activeCategory === 'shorts' && !customQuery) ||
+    (displayedItems.length > 0 && displayedItems.every((v) => v.isShort));
+  const feedShorts = !isShortsFeedView ? displayedItems.filter((v) => v.isShort).slice(0, 6) : [];
+  const feedRegularVideos = !isShortsFeedView
+    ? displayedItems.filter((v) => !v.isShort)
+    : [];
 
   return (
     <div className="max-w-7xl mx-auto space-y-4">
@@ -767,10 +865,44 @@ export const YouTubeView: React.FC<YouTubeViewProps> = ({
         })}
       </div>
 
+      {/* SWIPE MODE OVERLAY: Full-screen YouTube Shorts & Video Swipe Player */}
+      {activeVideo && swipeMode && (
+        <YouTubeSwipePlayer
+          videos={swipeQueue}
+          startVideoId={activeVideo.id}
+          contextLabel={activeChannelId && channelDetails ? channelDetails.title : 'Akışa dön'}
+          hasMore={Boolean(
+            activeChannelId && channelDetails
+              ? channelDetails.nextCursor
+              : feedNextCursor && !customQuery?.startsWith('http')
+          )}
+          loadingMore={activeChannelId ? loadingMoreChannel : loadingMoreFeed}
+          onLoadMore={() => {
+            if (activeChannelId) {
+              void loadMoreChannelItems();
+            } else {
+              void loadMoreFeedItems();
+            }
+          }}
+          onClose={() => {
+            setSwipeMode(false);
+            setActiveVideo(null);
+          }}
+          onSwitchToStandardWatch={(video) => handlePlay(video, false)}
+          onSelectChannel={(chId) => openChannel(chId)}
+          onVideoChange={handleSwipeVideoChange}
+          isSaved={isSaved}
+          isSubscribed={isSubscribed}
+          onToggleSave={toggleSave}
+          onToggleSubscribe={toggleSubscribe}
+          onShare={handleShareVideo}
+        />
+      )}
+
       {/* WATCH MODE: 1-to-1 YouTube Watch Page */}
-      {activeVideo ? (
+      {activeVideo && !swipeMode ? (
         <div className="space-y-4">
-          <div className="flex items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <button
               type="button"
               onClick={() => setActiveVideo(null)}
@@ -780,14 +912,25 @@ export const YouTubeView: React.FC<YouTubeViewProps> = ({
               <span>{activeChannelId ? 'Kanala dön' : 'Akışa dön'}</span>
             </button>
 
-            <button
-              type="button"
-              onClick={() => setTheaterMode((t) => !t)}
-              className="hidden lg:inline-flex min-h-[40px] px-3.5 rounded-xl bg-white dark:bg-[#10131b] border border-stone-200/90 dark:border-white/[0.08] text-xs font-semibold items-center gap-2 hover:bg-stone-50 dark:hover:bg-white/[0.06] transition cursor-pointer"
-            >
-              {theaterMode ? <Minimize2 className="w-4 h-4" /> : <Maximize2 className="w-4 h-4" />}
-              <span>{theaterMode ? 'Standart görünüm' : 'Sinema modu'}</span>
-            </button>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => handlePlay(activeVideo, true)}
+                className="min-h-[40px] px-3.5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold inline-flex items-center gap-2 transition cursor-pointer"
+              >
+                <GalleryVerticalEnd className="w-4 h-4" />
+                <span>Kaydırmalı Mod</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setTheaterMode((t) => !t)}
+                className="hidden lg:inline-flex min-h-[40px] px-3.5 rounded-xl bg-white dark:bg-[#10131b] border border-stone-200/90 dark:border-white/[0.08] text-xs font-semibold items-center gap-2 hover:bg-stone-50 dark:hover:bg-white/[0.06] transition cursor-pointer"
+              >
+                {theaterMode ? <Minimize2 className="w-4 h-4" /> : <Maximize2 className="w-4 h-4" />}
+                <span>{theaterMode ? 'Standart görünüm' : 'Sinema modu'}</span>
+              </button>
+            </div>
           </div>
 
           <div
@@ -805,7 +948,7 @@ export const YouTubeView: React.FC<YouTubeViewProps> = ({
               >
                 <iframe
                   key={activeVideo.id}
-                  src={`https://www.youtube.com/embed/${encodeURIComponent(activeVideo.id)}?autoplay=1&rel=0&playsinline=1`}
+                  src={`https://www.youtube.com/embed/${encodeURIComponent(activeVideo.id)}?autoplay=1&mute=0&rel=0&playsinline=1`}
                   title={activeTitle}
                   allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
                   allowFullScreen
@@ -1104,7 +1247,11 @@ export const YouTubeView: React.FC<YouTubeViewProps> = ({
                     </button>
 
                     <a
-                      href={`https://www.youtube.com/channel/${encodeURIComponent(channelDetails.id)}`}
+                      href={
+                        channelDetails.id.startsWith('@')
+                          ? `https://www.youtube.com/${encodeURIComponent(channelDetails.id)}`
+                          : `https://www.youtube.com/channel/${encodeURIComponent(channelDetails.id)}`
+                      }
                       target="_blank"
                       rel="noopener noreferrer"
                       className="min-h-[42px] px-4 rounded-full bg-stone-100 dark:bg-white/[0.08] hover:bg-stone-200 dark:hover:bg-white/[0.15] text-xs font-semibold flex items-center gap-1.5 transition"
@@ -1160,10 +1307,20 @@ export const YouTubeView: React.FC<YouTubeViewProps> = ({
                   </div>
 
                   <div
-                    className="flex items-center gap-1.5 shrink-0"
+                    className="flex flex-wrap items-center gap-1.5 shrink-0"
                     role="group"
                     aria-label="Kanal içerik sıralaması"
                   >
+                    {!channelLoading && channelDetails.videos.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => handlePlay(channelDetails.videos[0], true)}
+                        className="min-h-[38px] px-3.5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold inline-flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap"
+                      >
+                        <GalleryVerticalEnd className="w-3.5 h-3.5" />
+                        <span>Kaydırarak İzle</span>
+                      </button>
+                    )}
                     <button
                       type="button"
                       onClick={() => setChannelSort('latest')}
@@ -1557,12 +1714,12 @@ export const YouTubeView: React.FC<YouTubeViewProps> = ({
               </button>
             </div>
           ) : (
-            <div className="space-y-6">
-              {/* MATCHING CHANNELS SECTION IN SEARCH RESULTS */}
+            <div className="space-y-7">
+              {/* MATCHING CHANNELS SECTION (ONLY WHEN SEARCHING) */}
               {showChannelsInFeed && (
-                <section aria-label="Eşleşen kanallar" className="space-y-2.5">
+                <section aria-label="Eşleşen kanallar" className="space-y-3">
                   <h2 className="text-xs font-bold uppercase tracking-wider text-stone-500 dark:text-stone-400 px-0.5">
-                    Kanallar
+                    Bulunan Kanallar ({channels.length})
                   </h2>
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                     {channels.map((ch) => {
@@ -1621,7 +1778,7 @@ export const YouTubeView: React.FC<YouTubeViewProps> = ({
                 </section>
               )}
 
-              {/* VIDEO RESULTS */}
+              {/* VIDEO & SHORTS RESULTS */}
               {showVideosInFeed &&
                 (displayedItems.length === 0 ? (
                   <div className="rounded-2xl border border-stone-200/90 dark:border-white/[0.08] bg-white dark:bg-[#10131b] p-10 text-center space-y-2">
@@ -1642,81 +1799,345 @@ export const YouTubeView: React.FC<YouTubeViewProps> = ({
                     </p>
                   </div>
                 ) : (
-                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-x-4 gap-y-6">
-                    {displayedItems.map((video) => {
-                      const saved = isSaved(video.id);
-                      const metaLine = [video.channel, video.views, video.publishedAt]
-                        .filter(Boolean)
-                        .join(' · ');
-
-                      return (
-                        <div key={video.id} className="group flex flex-col gap-2.5">
+                  <div className="space-y-7">
+                    {isShortsFeedView ? (
+                      /* PURE SHORTS TAB VIEW: 100% Shorts */
+                      <div className="space-y-4">
+                        <div className="flex items-center justify-between gap-2 px-0.5">
+                          <div className="flex items-center gap-2">
+                            <span className="w-6 h-6 rounded-lg bg-[#FF0000] text-white flex items-center justify-center shadow-xs">
+                              <Play className="w-3 h-3 fill-current ml-0.5" />
+                            </span>
+                            <span className="text-xs font-bold uppercase tracking-wider text-stone-500 dark:text-stone-400 tabular-nums">
+                              Shorts ({displayedItems.length})
+                            </span>
+                          </div>
                           <button
                             type="button"
-                            onClick={() => handlePlay(video)}
-                            className="relative aspect-video w-full rounded-2xl overflow-hidden bg-stone-900 cursor-pointer text-left ring-1 ring-black/5 dark:ring-white/[0.08]"
+                            onClick={() => handlePlay(displayedItems[0], true)}
+                            className="min-h-[38px] px-3.5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold inline-flex items-center gap-1.5 shadow-xs transition cursor-pointer whitespace-nowrap"
                           >
-                            <VideoThumbnail item={video} />
-                            {video.duration && (
-                              <span
-                                className={`absolute bottom-2 right-2 px-1.5 py-0.5 rounded-md text-[11px] font-bold font-mono-num text-white shadow-sm ${
-                                  video.isLive ? 'bg-red-600' : 'bg-black/80'
-                                }`}
-                              >
-                                {video.duration}
-                              </span>
-                            )}
+                            <GalleryVerticalEnd className="w-3.5 h-3.5" />
+                            <span>Kaydırarak İzle</span>
                           </button>
+                        </div>
 
-                          <div className="flex items-start gap-3 px-0.5">
-                            <button
-                              type="button"
-                              disabled={!video.channelId}
-                              onClick={() => video.channelId && openChannel(video.channelId)}
-                              aria-label={`${video.channel} kanalına git`}
-                              className={video.channelId ? 'cursor-pointer shrink-0' : 'shrink-0'}
-                            >
-                              <ChannelAvatar name={video.channel} src={video.channelAvatar} />
-                            </button>
-
-                            <div className="flex-1 min-w-0">
+                        <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-3.5 sm:gap-4">
+                          {displayedItems.map((video) => {
+                            const saved = isSaved(video.id);
+                            return (
+                              <div key={video.id} className="group flex flex-col gap-2">
+                                <button
+                                  type="button"
+                                  onClick={() => handlePlay(video, true)}
+                                  className="relative aspect-[9/16] w-full rounded-2xl overflow-hidden bg-stone-900 cursor-pointer text-left ring-1 ring-black/10 dark:ring-white/[0.1] shadow-sm group-hover:shadow-md transition"
+                                >
+                                  <VideoThumbnail item={video} />
+                                  <div className="pointer-events-none absolute inset-x-0 bottom-0 h-24 bg-gradient-to-t from-black/85 via-black/35 to-transparent" />
+                                  <span className="absolute top-2.5 left-2.5 px-1.5 py-0.5 rounded-md text-[10px] font-extrabold tracking-wide text-white bg-[#FF0000] shadow-sm">
+                                    SHORTS
+                                  </span>
+                                  {video.views && (
+                                    <span className="absolute bottom-2.5 left-2.5 right-2.5 text-[11px] font-bold text-white/95 truncate tabular-nums drop-shadow">
+                                      {video.views}
+                                    </span>
+                                  )}
+                                </button>
+                                <div className="flex items-start justify-between gap-1.5 px-0.5">
+                                  <button
+                                    type="button"
+                                    onClick={() => handlePlay(video, true)}
+                                    className="flex-1 min-w-0 text-left cursor-pointer"
+                                  >
+                                    <h3 className="text-[13px] font-bold tracking-tight leading-snug line-clamp-2 group-hover:text-rose-600 dark:group-hover:text-rose-400 transition-colors">
+                                      {video.title}
+                                    </h3>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => toggleSave(video)}
+                                    aria-label={saved ? 'Kaydedilenlerden çıkar' : 'Kaydet'}
+                                    className={`min-w-[32px] min-h-[32px] rounded-lg flex items-center justify-center transition cursor-pointer shrink-0 ${
+                                      saved
+                                        ? 'text-rose-600 dark:text-rose-400'
+                                        : 'text-stone-400 hover:text-stone-700 dark:hover:text-stone-200'
+                                    }`}
+                                  >
+                                    <Bookmark className={`w-4 h-4 ${saved ? 'fill-current' : ''}`} />
+                                  </button>
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    ) : (
+                      /* MIXED / TÜMÜ FEED: Videos prominently first + compact 6-card Shorts shelf + remaining videos */
+                      <>
+                        {feedRegularVideos.length > 0 && (
+                          <div className="space-y-4">
+                            <div className="flex items-center justify-between gap-2 px-0.5">
+                              <span className="text-xs font-bold uppercase tracking-wider text-stone-500 dark:text-stone-400 tabular-nums">
+                                Videolar ({feedRegularVideos.length})
+                              </span>
                               <button
                                 type="button"
-                                onClick={() => handlePlay(video)}
-                                className="w-full text-left cursor-pointer"
+                                onClick={() => handlePlay(feedRegularVideos[0], true)}
+                                className="min-h-[38px] px-3.5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold inline-flex items-center gap-1.5 shadow-xs transition cursor-pointer whitespace-nowrap"
                               >
-                                <h3 className="text-[14px] font-bold tracking-tight leading-snug line-clamp-2 group-hover:text-rose-600 dark:group-hover:text-rose-400 transition-colors">
-                                  {video.title}
-                                </h3>
-                              </button>
-                              <button
-                                type="button"
-                                disabled={!video.channelId}
-                                onClick={() => video.channelId && openChannel(video.channelId)}
-                                className={`text-xs text-stone-500 dark:text-stone-400 mt-1 line-clamp-2 tabular-nums text-left ${
-                                  video.channelId ? 'hover:text-stone-900 dark:hover:text-white cursor-pointer' : ''
-                                }`}
-                              >
-                                {metaLine || video.channel}
+                                <GalleryVerticalEnd className="w-3.5 h-3.5" />
+                                <span>Kaydırarak İzle</span>
                               </button>
                             </div>
 
-                            <button
-                              type="button"
-                              onClick={() => toggleSave(video)}
-                              aria-label={saved ? 'Kaydedilenlerden çıkar' : 'Kaydet'}
-                              className={`min-w-[36px] min-h-[36px] rounded-xl flex items-center justify-center transition cursor-pointer shrink-0 ${
-                                saved
-                                  ? 'text-rose-600 dark:text-rose-400'
-                                  : 'text-stone-400 hover:text-stone-700 dark:hover:text-stone-200'
-                              }`}
-                            >
-                              <Bookmark className={`w-4 h-4 ${saved ? 'fill-current' : ''}`} />
-                            </button>
+                            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-x-5 gap-y-7">
+                              {feedRegularVideos.slice(0, 6).map((video) => {
+                                const saved = isSaved(video.id);
+                                const metaLine = [video.channel, video.views, video.publishedAt]
+                                  .filter(Boolean)
+                                  .join(' · ');
+
+                                return (
+                                  <div key={video.id} className="group flex flex-col gap-2.5">
+                                    <button
+                                      type="button"
+                                      onClick={() => handlePlay(video)}
+                                      className="relative aspect-video w-full rounded-2xl overflow-hidden bg-stone-900 cursor-pointer text-left ring-1 ring-black/10 dark:ring-white/[0.1] shadow-sm group-hover:shadow-md transition"
+                                    >
+                                      <VideoThumbnail item={video} />
+                                      {video.duration && (
+                                        <span
+                                          className={`absolute bottom-2.5 right-2.5 px-2 py-0.5 rounded-md text-[11px] font-bold font-mono-num text-white shadow-sm ${
+                                            video.isLive ? 'bg-[#FF0000]' : 'bg-black/80 backdrop-blur-xs'
+                                          }`}
+                                        >
+                                          {video.duration}
+                                        </span>
+                                      )}
+                                    </button>
+
+                                    <div className="flex items-start gap-3 px-0.5">
+                                      <button
+                                        type="button"
+                                        disabled={!video.channelId}
+                                        onClick={() => video.channelId && openChannel(video.channelId)}
+                                        aria-label={`${video.channel} kanalına git`}
+                                        className={video.channelId ? 'cursor-pointer shrink-0' : 'shrink-0'}
+                                      >
+                                        <ChannelAvatar name={video.channel} src={video.channelAvatar} />
+                                      </button>
+
+                                      <div className="flex-1 min-w-0">
+                                        <button
+                                          type="button"
+                                          onClick={() => handlePlay(video)}
+                                          className="w-full text-left cursor-pointer"
+                                        >
+                                          <h3 className="text-[14px] font-bold tracking-tight leading-snug line-clamp-2 group-hover:text-rose-600 dark:group-hover:text-rose-400 transition-colors">
+                                            {video.title}
+                                          </h3>
+                                        </button>
+                                        <button
+                                          type="button"
+                                          disabled={!video.channelId}
+                                          onClick={() => video.channelId && openChannel(video.channelId)}
+                                          className={`text-xs text-stone-500 dark:text-stone-400 mt-1 line-clamp-2 tabular-nums text-left ${
+                                            video.channelId ? 'hover:text-stone-900 dark:hover:text-white cursor-pointer' : ''
+                                          }`}
+                                        >
+                                          {metaLine || video.channel}
+                                        </button>
+                                      </div>
+
+                                      <button
+                                        type="button"
+                                        onClick={() => toggleSave(video)}
+                                        aria-label={saved ? 'Kaydedilenlerden çıkar' : 'Kaydet'}
+                                        className={`min-w-[36px] min-h-[36px] rounded-xl flex items-center justify-center transition cursor-pointer shrink-0 ${
+                                          saved
+                                            ? 'text-rose-600 dark:text-rose-400'
+                                            : 'text-stone-400 hover:text-stone-700 dark:hover:text-stone-200'
+                                        }`}
+                                      >
+                                        <Bookmark className={`w-4 h-4 ${saved ? 'fill-current' : ''}`} />
+                                      </button>
+                                    </div>
+                                  </div>
+                                );
+                              })}
+                            </div>
                           </div>
-                        </div>
-                      );
-                    })}
+                        )}
+
+                        {feedShorts.length > 0 && (
+                          <section aria-label="YouTube Shorts" className="space-y-3 pt-1">
+                            <div className="flex items-center justify-between gap-2 px-0.5">
+                              <div className="flex items-center gap-2">
+                                <span className="w-6 h-6 rounded-lg bg-[#FF0000] text-white flex items-center justify-center shadow-xs">
+                                  <Play className="w-3 h-3 fill-current ml-0.5" />
+                                </span>
+                                <h2 className="text-sm font-extrabold tracking-tight">Shorts</h2>
+                              </div>
+                              <button
+                                type="button"
+                                onClick={() => handleSelectCategory('shorts')}
+                                className="text-xs font-bold text-rose-600 dark:text-rose-400 hover:underline cursor-pointer shrink-0"
+                              >
+                                Tümünü gör
+                              </button>
+                            </div>
+
+                            <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-6 gap-3">
+                              {feedShorts.map((video) => {
+                                const saved = isSaved(video.id);
+                                return (
+                                  <div key={video.id} className="group flex flex-col gap-2">
+                                    <button
+                                      type="button"
+                                      onClick={() => handlePlay(video, true)}
+                                      className="relative aspect-[9/16] w-full rounded-2xl overflow-hidden bg-stone-900 cursor-pointer text-left ring-1 ring-black/10 dark:ring-white/[0.1] shadow-sm group-hover:shadow-md transition"
+                                    >
+                                      <VideoThumbnail item={video} />
+                                      <div className="pointer-events-none absolute inset-x-0 bottom-0 h-20 bg-gradient-to-t from-black/85 via-black/35 to-transparent" />
+                                      <span className="absolute top-2 left-2 px-1.5 py-0.5 rounded-md text-[10px] font-extrabold tracking-wide text-white bg-[#FF0000] shadow-sm">
+                                        SHORTS
+                                      </span>
+                                      {video.views && (
+                                        <span className="absolute bottom-2 left-2.5 right-2.5 text-[11px] font-bold text-white/95 truncate tabular-nums drop-shadow">
+                                          {video.views}
+                                        </span>
+                                      )}
+                                    </button>
+                                    <div className="flex items-start justify-between gap-1 px-0.5">
+                                      <button
+                                        type="button"
+                                        onClick={() => handlePlay(video, true)}
+                                        className="flex-1 min-w-0 text-left cursor-pointer"
+                                      >
+                                        <h3 className="text-[12.5px] font-bold tracking-tight leading-snug line-clamp-2 group-hover:text-rose-600 dark:group-hover:text-rose-400 transition-colors">
+                                          {video.title}
+                                        </h3>
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => toggleSave(video)}
+                                        aria-label={saved ? 'Kaydedilenlerden çıkar' : 'Kaydet'}
+                                        className={`min-w-[28px] min-h-[28px] rounded-lg flex items-center justify-center transition cursor-pointer shrink-0 ${
+                                          saved
+                                            ? 'text-rose-600 dark:text-rose-400'
+                                            : 'text-stone-400 hover:text-stone-700 dark:hover:text-stone-200'
+                                        }`}
+                                      >
+                                        <Bookmark className={`w-3.5 h-3.5 ${saved ? 'fill-current' : ''}`} />
+                                      </button>
+                                    </div>
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          </section>
+                        )}
+
+                        {feedRegularVideos.length > 6 && (
+                          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-x-5 gap-y-7">
+                            {feedRegularVideos.slice(6).map((video) => {
+                              const saved = isSaved(video.id);
+                              const metaLine = [video.channel, video.views, video.publishedAt]
+                                .filter(Boolean)
+                                .join(' · ');
+
+                              return (
+                                <div key={video.id} className="group flex flex-col gap-2.5">
+                                  <button
+                                    type="button"
+                                    onClick={() => handlePlay(video)}
+                                    className="relative aspect-video w-full rounded-2xl overflow-hidden bg-stone-900 cursor-pointer text-left ring-1 ring-black/10 dark:ring-white/[0.1] shadow-sm group-hover:shadow-md transition"
+                                  >
+                                    <VideoThumbnail item={video} />
+                                    {video.duration && (
+                                      <span
+                                        className={`absolute bottom-2.5 right-2.5 px-2 py-0.5 rounded-md text-[11px] font-bold font-mono-num text-white shadow-sm ${
+                                          video.isLive ? 'bg-[#FF0000]' : 'bg-black/80 backdrop-blur-xs'
+                                        }`}
+                                      >
+                                        {video.duration}
+                                      </span>
+                                    )}
+                                  </button>
+
+                                  <div className="flex items-start gap-3 px-0.5">
+                                    <button
+                                      type="button"
+                                      disabled={!video.channelId}
+                                      onClick={() => video.channelId && openChannel(video.channelId)}
+                                      aria-label={`${video.channel} kanalına git`}
+                                      className={video.channelId ? 'cursor-pointer shrink-0' : 'shrink-0'}
+                                    >
+                                      <ChannelAvatar name={video.channel} src={video.channelAvatar} />
+                                    </button>
+
+                                    <div className="flex-1 min-w-0">
+                                      <button
+                                        type="button"
+                                        onClick={() => handlePlay(video)}
+                                        className="w-full text-left cursor-pointer"
+                                      >
+                                        <h3 className="text-[14px] font-bold tracking-tight leading-snug line-clamp-2 group-hover:text-rose-600 dark:group-hover:text-rose-400 transition-colors">
+                                          {video.title}
+                                        </h3>
+                                      </button>
+                                      <button
+                                        type="button"
+                                        disabled={!video.channelId}
+                                        onClick={() => video.channelId && openChannel(video.channelId)}
+                                        className={`text-xs text-stone-500 dark:text-stone-400 mt-1 line-clamp-2 tabular-nums text-left ${
+                                          video.channelId ? 'hover:text-stone-900 dark:hover:text-white cursor-pointer' : ''
+                                        }`}
+                                      >
+                                        {metaLine || video.channel}
+                                      </button>
+                                    </div>
+
+                                    <button
+                                      type="button"
+                                      onClick={() => toggleSave(video)}
+                                      aria-label={saved ? 'Kaydedilenlerden çıkar' : 'Kaydet'}
+                                      className={`min-w-[36px] min-h-[36px] rounded-xl flex items-center justify-center transition cursor-pointer shrink-0 ${
+                                        saved
+                                          ? 'text-rose-600 dark:text-rose-400'
+                                          : 'text-stone-400 hover:text-stone-700 dark:hover:text-stone-200'
+                                      }`}
+                                    >
+                                      <Bookmark className={`w-4 h-4 ${saved ? 'fill-current' : ''}`} />
+                                    </button>
+                                  </div>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </>
+                    )}
+
+                    {feedNextCursor && !customQuery?.startsWith('http') && activeCategory !== 'saved' && activeCategory !== 'history' && (
+                      <div className="flex justify-center pt-1">
+                        <button
+                          type="button"
+                          disabled={loadingMoreFeed}
+                          onClick={() => void loadMoreFeedItems()}
+                          className="min-h-[44px] px-5 rounded-xl bg-white dark:bg-[#10131b] border border-stone-200/90 dark:border-white/[0.1] hover:border-stone-300 dark:hover:border-white/25 text-xs font-bold inline-flex items-center gap-2 transition cursor-pointer"
+                        >
+                          {loadingMoreFeed ? (
+                            <>
+                              <Loader2 className="w-4 h-4 animate-spin" />
+                              <span>Yükleniyor…</span>
+                            </>
+                          ) : (
+                            <span>Daha fazla video yükle</span>
+                          )}
+                        </button>
+                      </div>
+                    )}
                   </div>
                 ))}
             </div>
