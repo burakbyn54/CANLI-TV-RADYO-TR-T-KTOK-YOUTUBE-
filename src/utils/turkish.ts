@@ -412,14 +412,17 @@ function getHomepageLogoHost(homepage: string): string | null {
   }
 }
 
+const TV_LOGO_CDN = 'https://cdn.jsdelivr.net/gh/tv-logo/tv-logos@main/countries';
+
 const KNOWN_STATION_LOGOS: [RegExp, string][] = [
   [/\bsuper\s*fm\b/, 'https://mediacdns.karnaval.com/media/station_media/2/logos/android_default_logo.png'],
   [/\bjoy\s*turk\b/, 'https://mediacdns.karnaval.com/media/station_media/4/logos/android_default_logo.png'],
   [/\bjoy\s*fm\b/, 'https://mediacdns.karnaval.com/media/station_media/3/logos/android_default_logo.png'],
   [/\bmetro\s*fm\b/, 'https://mediacdns.karnaval.com/media/station_media/1/logos/android_default_logo.png'],
   [/\bvirgin\b/, 'https://mediacdns.karnaval.com/media/station_media/5/logos/android_default_logo.png'],
+  [/\bpop\s*90\b/, 'https://mediacdns.karnaval.com/media/station_media/6/logos/android_default_logo.png'],
   [/\bfenomen\b/, 'https://cdn.radyofenomen.com/image/200x200/u/Channels/v2/logo_20.png'],
-  [/\bpower\s*(fm|turk|pop|love|xl|deep|dance|r\s*b|smooth|greek|italia)?\b/, 'https://www.powerapp.com.tr/i/favicov2/apple-icon-120x120.png?v=817'],
+  [/\bpower\s*(fm|turk|pop|love|xl|deep|dance|dans|r\s*b|smooth|greek|italia)?\b/, 'https://www.powerapp.com.tr/i/favicov2/apple-icon-120x120.png?v=817'],
   [/\bkral\s*fm\b/, 'https://cdn1.kralmuzik.com.tr/media/content/19-05/17/kralfm.png'],
   [/\bkral\s*(pop|turk)\b/, 'https://www.kralmuzik.com.tr/app/themes/kral/assets/images/kralmuzik_logo.png?v=2'],
   [/\bslow\s*turk\b/, 'https://www.slowturk.com.tr/images/android-icon-192x192.png'],
@@ -432,32 +435,56 @@ const KNOWN_STATION_LOGOS: [RegExp, string][] = [
   [/\bbest\s*fm\b/, 'https://www.google.com/s2/favicons?domain=bestfm.com.tr&sz=128'],
   [/\bradyo\s*d\b/, 'https://www.google.com/s2/favicons?domain=radyod.com&sz=128'],
   [/\bkafa\s*radyo\b/, 'https://www.google.com/s2/favicons?domain=kafaradyo.com&sz=128'],
-  [/\ba\s*haber\b/, 'https://www.google.com/s2/favicons?domain=ahaber.com.tr&sz=128'],
-  [/\ba\s*news\b/, 'https://www.google.com/s2/favicons?domain=anews.com.tr&sz=128'],
-  [/\ba\s*spor\b|\baspor\b/, 'https://www.google.com/s2/favicons?domain=aspor.com.tr&sz=128'],
-  [/\ba\s*para\b/, 'https://www.google.com/s2/favicons?domain=apara.com.tr&sz=128'],
+  [/\b(a\s*haber|ahaber)\b/, `${TV_LOGO_CDN}/turkey/a-haber-tr.png`],
+  [/\ba\s*news\b/, `${TV_LOGO_CDN}/turkey/a-news-tr.png`],
+  [/\b(a\s*spor|aspor)\b/, `${TV_LOGO_CDN}/turkey/a-spor-tr.png`],
+  [/\ba\s*para\b/, `${TV_LOGO_CDN}/turkey/a-para-tr.png`],
+  [/\bhaber\s*turk\b|\bhaberturk\b/, `${TV_LOGO_CDN}/turkey/haberturk-tr.png`],
+  [/\bbloomberg\s*ht(?:\s*radyo)?\b|\bbloomberghtradyo\b/, `${TV_LOGO_CDN}/turkey/bloomberg-ht-tr.png`],
+  [/\b24\s*radyo\b|\b24\s*tv\b/, `${TV_LOGO_CDN}/turkey/24-tr.png`],
+  [/\bulke\s*(radyo|tv)\b/, `${TV_LOGO_CDN}/turkey/ulke-tv-tr.png`],
+  [/\bulusal\s*(radyo|kanal|tv)\b/, `${TV_LOGO_CDN}/turkey/ulusal-tv-tr.png`],
+  [/\bhalk\s*tv\b/, `${TV_LOGO_CDN}/turkey/halk-tv-tr.png`],
+  [/\btv\s*100\b|\btv100\b/, `${TV_LOGO_CDN}/turkey/tv100-tr.png`],
+  [/\bhaber\s*global\b/, `${TV_LOGO_CDN}/turkey/haber-global-tr.png`],
+  [/\btele\s*1\b|\btele1\b/, `${TV_LOGO_CDN}/turkey/tele1-tr.png`],
+  [/\bkrt\b/, `${TV_LOGO_CDN}/turkey/krt-tr.png`],
+  [/\btvnet\b/, `${TV_LOGO_CDN}/turkey/tvnet-tr.png`],
+  [/\bekoturk\b/, `${TV_LOGO_CDN}/turkey/ekoturk-tr.png`],
+  [/\b(rs\s*fm|sputnik)\b/, 'https://cdn.img.anlatilaninotesi.com.tr/i/favicon/favicon-192x192.png'],
+  [/\bmeteorolojinin\s*sesi\b/, 'https://www.google.com/s2/favicons?domain=mgm.gov.tr&sz=128'],
+  [/\bsuleymanli\s*haber\b/, 'https://www.google.com/s2/favicons?domain=suleymanlihaber.com&sz=128'],
+  [/\beregli\s*fm\b/, 'https://www.google.com/s2/favicons?domain=ereglifm.com.tr&sz=128'],
   [/\bradyo\s*turkuvaz\b|\bturkuvaz\s*radyo\b/, 'https://www.google.com/s2/favicons?domain=turkuvazradyolar.com&sz=128'],
   [/\bnumber\s*(1|one)\b/, 'https://www.google.com/s2/favicons?domain=numberone.com.tr&sz=128'],
   [/\bradyo\s*viva\b/, 'https://www.google.com/s2/favicons?domain=radyoviva.com.tr&sz=128'],
-  [/\bntv\s*radyo\b/, 'https://www.google.com/s2/favicons?domain=ntvradyo.com.tr&sz=128'],
-  [/\bcnn\s*turk\b/, 'https://www.google.com/s2/favicons?domain=cnnturk.com&sz=128'],
-  [/\btgrt\b/, 'https://www.google.com/s2/favicons?domain=tgrtfm.com.tr&sz=128'],
+  [/\bntv\s*radyo\b|\bntv\b/, `${TV_LOGO_CDN}/turkey/ntv-tr.png`],
+  [/\bcnn\s*turk\b/, `${TV_LOGO_CDN}/turkey/cnn-turk-tr.png`],
+  [/\btgrt\b/, `${TV_LOGO_CDN}/turkey/tgrt-haber-tr.png`],
   [/\bht\s*spor\b/, 'https://www.htspor.com/images/manifest/social-share-logo.png'],
   [/\blig\s*radyo\b/, 'https://www.google.com/s2/favicons?domain=ligradyo.com.tr&sz=128'],
   [/\bradyo\s*spor\b/, 'https://www.google.com/s2/favicons?domain=radyospor.com&sz=128'],
-  [/\bdream\s*turk\b/, 'https://www.google.com/s2/favicons?domain=dreamturk.com.tr&sz=128'],
+  [/\bdream\s*turk\b/, `${TV_LOGO_CDN}/turkey/dream-turk-tr.png`],
   [/\bradyo\s*45\s*lik\b|\bradyo\s*45lik\b/, 'https://www.google.com/s2/favicons?domain=radyo45lik.com&sz=128'],
   [/\bradyo\s*eksen\b/, 'https://www.google.com/s2/favicons?domain=radyoeksen.com&sz=128'],
   [/\bradyo\s*alaturka\b/, 'https://www.google.com/s2/favicons?domain=radyoalaturka.com.tr&sz=128'],
   [/\bradyo\s*2000\b/, 'https://www.google.com/s2/favicons?domain=radyo2000.com.tr&sz=128'],
-  [/\bdiyanet\b/, 'https://www.google.com/s2/favicons?domain=diyanetradyo.com&sz=128'],
-  [/\blalegul\b/, 'https://www.google.com/s2/favicons?domain=lalegulfm.com&sz=128'],
+  [/\bdiyanet\s*cocuk\b/, 'https://yt3.googleusercontent.com/OkhMbUwo56Jm7oj5pay7v5yZwTnHaTR4auIvxzAFmr4m7NTsLbmDVcsaoUWBz6i_jUTcw_RZ=s160-c-k-c0x00ffffff-no-rj'],
+  [/\bdiyanet\b/, `${TV_LOGO_CDN}/turkey/diyanet-tv-tr.png`],
+  [/\bdost\s*fm\b/, `${TV_LOGO_CDN}/turkey/dost-tv-tr.png`],
+  [/\bbizim\s*radyo\b/, 'https://bizimradyo.com/icons/icon-512.png'],
+  [/\blalegul\b/, `${TV_LOGO_CDN}/turkey/lalegul-tv-tr.png`],
   [/\berkam\b/, 'https://www.google.com/s2/favicons?domain=erkamradyo.com&sz=128'],
-  [/\bsemerkand\b/, 'https://www.google.com/s2/favicons?domain=semerkandradyo.com.tr&sz=128'],
+  [/\bsemerkand\b/, `${TV_LOGO_CDN}/turkey/semerkand-tv-tr.png`],
   [/\bradyo\s*ekin\b/, 'https://www.google.com/s2/favicons?domain=ekinradyo.com&sz=128'],
   [/\bpal\s*nostalji\b/, 'https://www.google.com/s2/favicons?domain=palnostalji.com&sz=128'],
   [/\bpal\s*(fm|station|doga|dance)?\b/, 'https://ik.imagekit.io/eywz9hvpg/pal/media/site_settings/favicon.ico'],
-  [/\btrt\s*(fm|turku|nagme|haber|radyo|spor|kurdi|3|memleketim|tsr|world)?\b/, 'https://www.google.com/s2/favicons?domain=trtdinle.com&sz=128'],
+  [/\btrt\s*radyo\s*1\b/, `${TV_LOGO_CDN}/turkey/trt-1-tr.png`],
+  [/\btrt\s*(radyo\s*haber|haber\s*radyo|haber)\b/, `${TV_LOGO_CDN}/turkey/trt-haber-tr.png`],
+  [/\btrt\s*spor\b/, `${TV_LOGO_CDN}/turkey/trt-spor-tr.png`],
+  [/\btrt\s*radyo\s*3\b|\btrt\s*3\b/, `${TV_LOGO_CDN}/turkey/trt-3-tr.png`],
+  [/\btrt\s*(radyo\s*)?arabi\b/, `${TV_LOGO_CDN}/turkey/trt-arabi-tr.png`],
+  [/\btrt\s*(fm|turku|nagme|radyo|kurdi|memleketim|tsr|world|vot|kent|gap|antalya|trabzon|erzurum|cukurova)?\b/, 'https://www.google.com/s2/favicons?domain=trtdinle.com&sz=128'],
   [/\bseymen\b/, 'https://www.google.com/s2/favicons?domain=radyoseymen.com.tr&sz=128'],
   [/\bdamar\s*t[uü]rk\b/, '/assets/aistudio/IMG_0402_7e38f2d8.png'],
 ];
@@ -518,7 +545,9 @@ export function getLogoSources(station: RadioStation): string[] {
   const lowTrustFav =
     !fav ||
     isWhiteLogoHint(fav) ||
-    /encrypted-tbn0\.gstatic\.com|trtkurdi\.com\.tr\/favicon\.ico/i.test(fav);
+    /encrypted-tbn0\.gstatic\.com|trtkurdi\.com\.tr\/favicon\.ico|wikia\.nocookie\.net|wikimedia\.org|fbcdn\.net|imgur\.com|canliradyodinle|radyodinle\.one/i.test(
+      fav
+    );
 
   if (known && lowTrustFav) {
     addWithProxy(known);
@@ -538,6 +567,250 @@ export function getLogoSources(station: RadioStation): string[] {
   const host = getHomepageLogoHost(station.homepage);
   if (host && !/(canliradyodinle|radyodinle|radyodinletv|canlikurtceradyodinle)/i.test(host)) {
     addWithProxy(`https://www.google.com/s2/favicons?domain=${encodeURIComponent(host)}&sz=128`);
+  }
+
+  return out;
+}
+
+const KNOWN_TV_LOGOS: [RegExp, string][] = [
+  // News / Haber & Business channels
+  [/\btrt\s*haber\b/, `${TV_LOGO_CDN}/turkey/trt-haber-tr.png`],
+  [/\btrt\s*world\b/, `${TV_LOGO_CDN}/turkey/trt-world-tr.png`],
+  [/\bcnn\s*turk\b/, `${TV_LOGO_CDN}/turkey/cnn-turk-tr.png`],
+  [/\bntv\b/, `${TV_LOGO_CDN}/turkey/ntv-tr.png`],
+  [/\bhaber\s*turk\b|\bhaberturk\b/, `${TV_LOGO_CDN}/turkey/haberturk-tr.png`],
+  [/\ba\s*haber\b|\bahaber\b/, `${TV_LOGO_CDN}/turkey/a-haber-tr.png`],
+  [/\ba\s*news\b/, `${TV_LOGO_CDN}/turkey/a-news-tr.png`],
+  [/\ba\s*para\b/, `${TV_LOGO_CDN}/turkey/a-para-tr.png`],
+  [/\btgrt\s*haber\b/, `${TV_LOGO_CDN}/turkey/tgrt-haber-tr.png`],
+  [/\bhaber\s*global\b/, `${TV_LOGO_CDN}/turkey/haber-global-tr.png`],
+  [/\btv\s*100\b|\btv100\b/, `${TV_LOGO_CDN}/turkey/tv100-tr.png`],
+  [/\bhalk\s*tv\b/, `${TV_LOGO_CDN}/turkey/halk-tv-tr.png`],
+  [/\bsozcu\b/, 'https://yt3.googleusercontent.com/_HznzWrS2cMaKa8Jp_uZhzWt7-25ijH7pZlXq45D9vapjDu5DRsh9uu0vfa2NH2Iayw5yxhaDQ=s160-c-k-c0x00ffffff-no-rj'],
+  [/\btele\s*1\b|\btele1\b/, `${TV_LOGO_CDN}/turkey/tele1-tr.png`],
+  [/\bkrt\b/, `${TV_LOGO_CDN}/turkey/krt-tr.png`],
+  [/\b24\s*tv\b|^24$/, `${TV_LOGO_CDN}/turkey/24-tr.png`],
+  [/\b360\b/, `${TV_LOGO_CDN}/turkey/360-tr.png`],
+  [/\bulke\s*tv\b/, `${TV_LOGO_CDN}/turkey/ulke-tv-tr.png`],
+  [/\btvnet\b/, `${TV_LOGO_CDN}/turkey/tvnet-tr.png`],
+  [/\bbloomberg\s*ht\b/, `${TV_LOGO_CDN}/turkey/bloomberg-ht-tr.png`],
+  [/\bekoturk\b/, `${TV_LOGO_CDN}/turkey/ekoturk-tr.png`],
+  [/\bbenguturk\b|\bbengu\s*turk\b/, `${TV_LOGO_CDN}/turkey/bengu-turk-tr.png`],
+  [/\bulusal\b/, `${TV_LOGO_CDN}/turkey/ulusal-tv-tr.png`],
+  [/\bflash\s*haber\b/, `${TV_LOGO_CDN}/turkey/flash-tv-tr.png`],
+  [/\bturk\s*haber\b|\bturkhaber\b/, `${TV_LOGO_CDN}/turkey/turk-haber-tr.png`],
+  [/\bdha\b/, 'https://yt3.googleusercontent.com/1euixwzuw3SPrG5zG7cgSfAm6Mua3k82zuurExodMMxqHKcZ0cj7szqXwITCVE5Icv6u_zzgHQ=s160-c-k-c0x00ffffff-no-rj'],
+  [/\bhaber\s*61\b|\bhaber61\b/, 'https://yt3.googleusercontent.com/ytc/AIdro_mGwAI6v_eqKwz1nJj6Aq8rAQcj6l9ZN8KgZlgLjlU2MQ=s160-c-k-c0x00ffffff-no-rj'],
+  [/\bolay\s*turk\b|\bolayturk\b/, 'https://yt3.googleusercontent.com/6n_b4ut2zSi5D-UU_D4RZaWEUh7E_9Sr1j7Tc-WlkNbRLKEowHHu2BLDIg77aSzpo50-qKyQIMY=s160-c-k-c0x00ffffff-no-rj'],
+  [/\blife\s*tv\b/, 'https://www.google.com/s2/favicons?domain=lifetv.com.tr&sz=128'],
+  [/\bcnbc\s*e\b/, `${TV_LOGO_CDN}/turkey/cnbc-e-tr.png`],
+  [/\btbmm\s*tv\b/, `${TV_LOGO_CDN}/turkey/tbmm-tv-tr.png`],
+  [/\bbbn\s*turk\b/, `${TV_LOGO_CDN}/turkey/bbn-turk-tr.png`],
+  [/\bgzt\b/, 'https://yt3.googleusercontent.com/alRMPmISGIMK39eH2pNqsbx9n9KN41cCPNX_nJcYgan0XTz2jnUCBpnmhi1rZ0OB2Ip-qEQNsg=s160-c-k-c0x00ffffff-no-rj'],
+  [/\bbeit?n\s*sports\s*haber\b|\bbein\s*sports\s*haber\b/, `${TV_LOGO_CDN}/turkey/bein-sports-haber-tr.png`],
+  [/\balmahriah\b/, 'https://www.google.com/s2/favicons?domain=almahriah.net&sz=128'],
+  [/\belsharq\b/, 'https://www.google.com/s2/favicons?domain=elsharq.tv&sz=128'],
+  [/\bmekameleen\b/, 'https://www.google.com/s2/favicons?domain=mekameleen.tv&sz=128'],
+
+  // Major National & General TV
+  [/\btrt\s*1\b/, `${TV_LOGO_CDN}/turkey/trt-1-tr.png`],
+  [/\btrt\s*2\b/, `${TV_LOGO_CDN}/turkey/trt-2-tr.png`],
+  [/\btrt\s*3\b/, `${TV_LOGO_CDN}/turkey/trt-3-tr.png`],
+  [/\btrt\s*4k\b/, `${TV_LOGO_CDN}/turkey/trt-4k-tr.png`],
+  [/\btrt\s*avaz\b/, `${TV_LOGO_CDN}/turkey/trt-avaz-tr.png`],
+  [/\btrt\s*belgesel\b/, `${TV_LOGO_CDN}/turkey/trt-belgesel-tr.png`],
+  [/\btrt\s*diyanet\s*cocuk\b/, 'https://yt3.googleusercontent.com/OkhMbUwo56Jm7oj5pay7v5yZwTnHaTR4auIvxzAFmr4m7NTsLbmDVcsaoUWBz6i_jUTcw_RZ=s160-c-k-c0x00ffffff-no-rj'],
+  [/\btrt\s*cocuk\b/, `${TV_LOGO_CDN}/turkey/trt-cocuk-tr.png`],
+  [/\btrt\s*eba\s*ilkokul\b/, `${TV_LOGO_CDN}/turkey/eba-tv-ilkokul-tr.png`],
+  [/\btrt\s*eba\s*lise\b/, `${TV_LOGO_CDN}/turkey/eba-tv-lise-tr.png`],
+  [/\btrt\s*eba\b/, `${TV_LOGO_CDN}/turkey/eba-tv-ortaokul-tr.png`],
+  [/\btrt\s*genc\b/, `${TV_LOGO_CDN}/turkey/trt-gen%C3%A7-tr.png`],
+  [/\btrt\s*kurdi\b/, `${TV_LOGO_CDN}/turkey/trt-kurdi-tr.png`],
+  [/\btrt\s*muzik\b/, `${TV_LOGO_CDN}/turkey/trt-muzik-tr.png`],
+  [/\btrt\s*spor\s*yildiz\b/, `${TV_LOGO_CDN}/turkey/trt-spor-yildiz-tr.png`],
+  [/\btrt\s*spor\b/, `${TV_LOGO_CDN}/turkey/trt-spor-tr.png`],
+  [/\btrt\s*turk\b/, `${TV_LOGO_CDN}/turkey/trt-turk-tr.png`],
+  [/\batv\s*avrupa\b/, `${TV_LOGO_CDN}/turkey/atv-avrupa-tr.png`],
+  [/\ba2\s*tv\b|\ba2tv\b/, `${TV_LOGO_CDN}/turkey/a2-tr.png`],
+  [/\batv\b/, `${TV_LOGO_CDN}/turkey/atv-tr.png`],
+  [/\beuro\s*d\b/, `${TV_LOGO_CDN}/turkey/euro-d-tr.png`],
+  [/\bkanal\s*d\b/, `${TV_LOGO_CDN}/turkey/kanal-d-tr.png`],
+  [/\beuro\s*star\b|\beurostar\b/, `${TV_LOGO_CDN}/turkey/euro-star-tr.png`],
+  [/\bstar\s*tv\b/, `${TV_LOGO_CDN}/turkey/star-tv-tr.png`],
+  [/\bshow\s*turk\b/, `${TV_LOGO_CDN}/turkey/show-turk-tr.png`],
+  [/\bshow\s*tv\b/, `${TV_LOGO_CDN}/turkey/show-tr.png`],
+  [/\bnow\b/, `${TV_LOGO_CDN}/turkey/now-tr.png`],
+  [/\btv\s*8\s*5\b|\btv8\s*5\b/, `${TV_LOGO_CDN}/turkey/tv85-tr.png`],
+  [/\btv\s*8\b|\btv8\b/, `${TV_LOGO_CDN}/turkey/tv8-tr.png`],
+  [/\bkanal\s*7\s*avrupa\b/, `${TV_LOGO_CDN}/turkey/kanal-7-avrupa-tr.png`],
+  [/\bkanal\s*7\b/, `${TV_LOGO_CDN}/turkey/kanal-7-tr.png`],
+  [/\bteve\s*2\b|\bteve2\b/, `${TV_LOGO_CDN}/turkey/teve2-tr.png`],
+  [/\bbeyaz\s*tv\b/, `${TV_LOGO_CDN}/turkey/beyaz-tv-tr.png`],
+  [/\bturksat\b/, 'https://yt3.googleusercontent.com/GX1PdD6wAqnvpLJI-rFDMKgDMzYkLXBljxMGhGPYLQf7VJyyzyeR7NxNrKiUMouIf9Mol0hTsg=s160-c-k-c0x00ffffff-no-rj'],
+
+  // Sports
+  [/\ba\s*spor\b/, `${TV_LOGO_CDN}/turkey/a-spor-tr.png`],
+  [/\bfb\s*tv\b|\bfenerbahce\b/, `${TV_LOGO_CDN}/turkey/fenerbahce-tv-tr.png`],
+  [/\bgs\s*tv\b|\bgalatasaray\b/, `${TV_LOGO_CDN}/turkey/galatasaray-tv-tr.png`],
+  [/\btjk\s*tv\b/, `${TV_LOGO_CDN}/turkey/tjk-tv-tr.png`],
+  [/\btivibu\s*spor\b/, 'https://yt3.googleusercontent.com/VfKm_ajwsvkrsG4O6-5m1-LBAo8mgiAz4htzprv1zcF5liZ1Zgz5ANNbU_PYI8CE173sFIOqtQ=s160-c-k-c0x00ffffff-no-rj'],
+  [/\beurosport\s*1\b/, `${TV_LOGO_CDN}/germany/eurosport-1-de.png`],
+  [/\beurosport\s*2\b/, `${TV_LOGO_CDN}/germany/eurosport-2-de.png`],
+
+  // Kids, Documentary & International
+  [/\bminika\s*cocuk\b/, `${TV_LOGO_CDN}/turkey/minika-cocuk-tr.png`],
+  [/\bminika\s*go\b/, `${TV_LOGO_CDN}/turkey/minika-go-tr.png`],
+  [/\bcartoon\s*network\b/, `${TV_LOGO_CDN}/international/cartoon-network-int.png`],
+  [/\bdisney\s*jr\b/, `${TV_LOGO_CDN}/united-states/disney-jr-us.png`],
+  [/\bbaby\s*tv\b|\bbabytv\b/, `${TV_LOGO_CDN}/united-kingdom/baby-tv-uk.png`],
+  [/\bspacetoon\b/, 'https://yt3.googleusercontent.com/knDDnWJt22bqiRhPom9zWh-4nL3tfbNEIak1J89AuTRxp1VD6hNemkSCsuU7fU2BmiLScUasUw=s160-c-k-c0x00ffffff-no-rj'],
+  [/\bzarok\s*tv\b/, `${TV_LOGO_CDN}/turkey/zarok-tv-tr.png`],
+  [/\bdmax\b/, `${TV_LOGO_CDN}/germany/dmax-de.png`],
+  [/\btlc\b/, `${TV_LOGO_CDN}/international/tlc-int.png`],
+  [/\bfx\b/, `${TV_LOGO_CDN}/poland/fx-pl.png`],
+  [/\bnational\s*geographic\s*wild\b/, `${TV_LOGO_CDN}/germany/nat-geo-wild-de.png`],
+  [/\bviasat\s*history\b/, `${TV_LOGO_CDN}/poland/polsat-viasat-history-pl.png`],
+  [/\bbbc\s*earth\b/, 'https://yt3.googleusercontent.com/4aOOdq9yagLxasYPhdG7qQEVP-nrcmqoFD74N-dxw9ctOxXZtuSTTZKGzNsx-Nn0OqzVGnPZUA=s160-c-k-c0x00ffffff-no-rj'],
+  [/\bbbc\s*first\b/, 'https://www.google.com/s2/favicons?domain=bbc.com&sz=128'],
+  [/\btgrt\s*belgesel\b/, `${TV_LOGO_CDN}/turkey/tgrt-belgesel-tr.png`],
+  [/\byaban\b/, `${TV_LOGO_CDN}/turkey/yaban-tr.png`],
+
+  // Music
+  [/\bdream\s*turk\b/, `${TV_LOGO_CDN}/turkey/dream-turk-tr.png`],
+  [/\bkral\s*pop\b/, `${TV_LOGO_CDN}/turkey/kral-pop-tr.png`],
+  [/\bkral\s*tv\b/, `${TV_LOGO_CDN}/turkey/kral-tv-tr.png`],
+  [/\bpowerturk\s*tv\b/, `${TV_LOGO_CDN}/turkey/powerturk-tr.png`],
+  [/\bpower\s*tv\b/, `${TV_LOGO_CDN}/turkey/power-tv-tr.png`],
+  [/\bpower\s*(turk|love|dance)\b/, 'https://www.powerapp.com.tr/i/favicov2/apple-icon-120x120.png?v=817'],
+  [/\bnumber\s*1\s*ask\b/, `${TV_LOGO_CDN}/turkey/nr1-ask-tr.png`],
+  [/\bnumber\s*1\s*damar\b/, `${TV_LOGO_CDN}/turkey/nr1-damar-tr.png`],
+  [/\bnumber\s*1\s*dance\b/, `${TV_LOGO_CDN}/turkey/nr1-dance-tr.png`],
+  [/\bnumber\s*1\s*turk\b/, `${TV_LOGO_CDN}/turkey/nr1-turk-tr.png`],
+  [/\bnumber\s*1\b/, `${TV_LOGO_CDN}/turkey/nr1-tr.png`],
+  [/\byol\s*tv\b/, `${TV_LOGO_CDN}/turkey/yol-tv-tr.png`],
+
+  // Religious
+  [/\bdiyanet\s*tv\b/, `${TV_LOGO_CDN}/turkey/diyanet-tv-tr.png`],
+  [/\bdiyar\s*tv\b/, `${TV_LOGO_CDN}/turkey/diyar-tv-tr.png`],
+  [/\bdost\s*tv\b/, `${TV_LOGO_CDN}/turkey/dost-tv-tr.png`],
+  [/\blalegul\s*tv\b/, `${TV_LOGO_CDN}/turkey/lalegul-tv-tr.png`],
+  [/\bsemerkand\s*tv\b/, `${TV_LOGO_CDN}/turkey/semerkand-tv-tr.png`],
+  [/\bvav\s*tv\b/, `${TV_LOGO_CDN}/turkey/vav-tv-tr.png`],
+  [/\bsat\s*7\s*turk\b/, `${TV_LOGO_CDN}/turkey/sat7-turk-tr.png`],
+  [/\bon\s*4\s*tv\b|\bon4\s*tv\b/, `${TV_LOGO_CDN}/turkey/on4-tv-tr.png`],
+  [/\bthaqalayn\b/, 'https://www.google.com/s2/favicons?domain=thaqalayn.tv&sz=128'],
+  [/\bal\s*rafidain\b/, 'https://www.google.com/s2/favicons?domain=alrafidain.tv&sz=128'],
+
+  // Regional, Cinema & Thematic Turkish channels
+  [/\bmoviesmart\s*turk\b/, `${TV_LOGO_CDN}/turkey/movie-smart-turk-tr.png`],
+  [/\bagro\s*tv\b/, `${TV_LOGO_CDN}/turkey/agro-tv-tr.png`],
+  [/\baksu\s*tv\b/, `${TV_LOGO_CDN}/turkey/aksu-tv-tr.png`],
+  [/\baltas\s*tv\b/, `${TV_LOGO_CDN}/turkey/altas-tv-tr.png`],
+  [/\bbrtv\b/, `${TV_LOGO_CDN}/turkey/brtv-tr.png`],
+  [/\bcay\s*tv\b/, `${TV_LOGO_CDN}/turkey/cay-tv-tr.png`],
+  [/\bciftci\s*tv\b/, `${TV_LOGO_CDN}/turkey/ciftci-tv-tr.png`],
+  [/\bedessa\s*tv\b/, `${TV_LOGO_CDN}/turkey/edessa-tv-tr.png`],
+  [/\bes\s*tv\b/, `${TV_LOGO_CDN}/turkey/es-tv-tr.png`],
+  [/\bguneydogu\s*tv\b/, `${TV_LOGO_CDN}/turkey/guneydogu-tv-tr.png`],
+  [/\bkanal\s*3\b/, `${TV_LOGO_CDN}/turkey/kanal3-tr.png`],
+  [/\bkanal\s*15\b/, `${TV_LOGO_CDN}/turkey/kanal-15-tr.png`],
+  [/\bkanal\s*23\b/, `${TV_LOGO_CDN}/turkey/kanal-23-tr.png`],
+  [/\bkanal\s*26\b/, `${TV_LOGO_CDN}/turkey/kanal-26-tr.png`],
+  [/\bkanal\s*33\b/, `${TV_LOGO_CDN}/turkey/kanal-33-tr.png`],
+  [/\bkanal\s*42\b/, `${TV_LOGO_CDN}/turkey/kanal-42-tr.png`],
+  [/\bkanal\s*58\b/, `${TV_LOGO_CDN}/turkey/kanal-58-tr.png`],
+  [/\bkanal\s*firat\b/, `${TV_LOGO_CDN}/turkey/kanal-firat-tr.png`],
+  [/\bkanal\s*v\b/, `${TV_LOGO_CDN}/turkey/kanal-v-tr.png`],
+  [/\bkent\s*turk\b/, `${TV_LOGO_CDN}/turkey/kent-turk-tr.png`],
+  [/\bkocaeli\s*tv\b/, `${TV_LOGO_CDN}/turkey/kocaeli-tv-tr.png`],
+  [/\bline\s*tv\b/, `${TV_LOGO_CDN}/turkey/line-tv-tr.png`],
+  [/\bmavi\s*karadeniz\b|\bmavikaradeniz\b/, `${TV_LOGO_CDN}/turkey/mavi-karadeniz-tr.png`],
+  [/\bmercan\s*tv\b/, `${TV_LOGO_CDN}/turkey/mercan-tv-tr.png`],
+  [/\btempo\s*tv\b/, `${TV_LOGO_CDN}/turkey/tempo-tv-tr.png`],
+  [/\btivi\s*6\b|\btivi6\b/, `${TV_LOGO_CDN}/turkey/tivi6-tr.png`],
+  [/\btv\s*den\b/, `${TV_LOGO_CDN}/turkey/tv-den-tr.png`],
+  [/\btv\s*1\b|\btv1\b/, `${TV_LOGO_CDN}/turkey/tv1-tr.png`],
+  [/\btv\s*4\b|\btv4\b/, `${TV_LOGO_CDN}/turkey/tv4-tr.png`],
+  [/\btv\s*52\b|\btv52\b/, `${TV_LOGO_CDN}/turkey/tv52-tr.png`],
+  [/\btv\s*264\b|\btv264\b/, `${TV_LOGO_CDN}/turkey/tv264-tr.png`],
+  [/\bmeltem\s*tv\b/, 'https://yt3.googleusercontent.com/eMIcu6v6cddCN3-ZWrWNwzNNmi82g_YONDdHoDpw1BBfwszOuBtO-YN2eAkgVivkbK0-qzZJ=s160-c-k-c0x00ffffff-no-rj'],
+  [/\bbursa\s*tv\b/, 'https://www.google.com/s2/favicons?domain=bursatv.com.tr&sz=128'],
+  [/\bertv\b/, 'https://www.google.com/s2/favicons?domain=ertv.com.tr&sz=128'],
+  [/\bkanal\s*32\b/, 'https://www.google.com/s2/favicons?domain=kanal32.com.tr&sz=128'],
+  [/\btv\s*41\b|\btv41\b/, 'https://www.google.com/s2/favicons?domain=tv41.com.tr&sz=128'],
+  [/\bkay\s*tv\b/, 'https://www.google.com/s2/favicons?domain=kaytv.com.tr&sz=128'],
+  [/\bkanal\s*12\b/, 'https://www.google.com/s2/favicons?domain=kanal12.tv&sz=128'],
+  [/\bkanal\s*34\b/, 'https://www.google.com/s2/favicons?domain=kanal34.com&sz=128'],
+  [/\balanya\s*posta\b/, 'https://www.google.com/s2/favicons?domain=alanyapostatv.com&sz=128'],
+  [/\bdeniz\s*postasi\b/, 'https://www.google.com/s2/favicons?domain=denizpostasi.com&sz=128'],
+  [/\bhunat\s*tv\b/, 'https://www.google.com/s2/favicons?domain=hunattv.com&sz=128'],
+  [/\berzurum\s*web\s*tv\b/, 'https://www.google.com/s2/favicons?domain=erzurumwebtv.com&sz=128'],
+  [/\bcekmekoy\s*tv\b/, 'https://www.google.com/s2/favicons?domain=cekmekoy.bel.tr&sz=128'],
+  [/\bbric\s*ve\s*satranc\b/, 'https://www.google.com/s2/favicons?domain=tsf.org.tr&sz=128'],
+  [/\bmturk\s*tv\b/, 'https://www.google.com/s2/favicons?domain=mturktv.com&sz=128'],
+  [/\burfa\s*natik\b/, 'https://www.google.com/s2/favicons?domain=urfanatik.com&sz=128'],
+  [/\b4u\s*tv\b/, 'https://www.google.com/s2/favicons?domain=4utv.tv&sz=128'],
+  [/\bpersiana\b/, 'https://www.google.com/s2/favicons?domain=persianagroup.tv&sz=128'],
+  [/\bton\s*tv\b/, 'https://www.google.com/s2/favicons?domain=tontv.com.tr&sz=128'],
+  [/\bkanal\s*hayat\b/, 'https://www.google.com/s2/favicons?domain=kanalhayat.tv&sz=128'],
+];
+
+function getKnownTvLogo(name: string): string | null {
+  const key = foldAscii(name).replace(/[^a-z0-9]+/g, ' ').trim();
+  for (const [re, url] of KNOWN_TV_LOGOS) {
+    if (re.test(key)) return url;
+  }
+  return null;
+}
+
+export function getTvLogoSources(channel: TvChannel): string[] {
+  const out: string[] = [];
+  const pushUnique = (u: string | null | undefined) => {
+    if (u && !out.includes(u)) out.push(u);
+  };
+  const addWithProxy = (rawUrl: string | null | undefined) => {
+    const trimmed = (rawUrl || '').trim();
+    if (!trimmed) return;
+    if (trimmed.startsWith('/') || trimmed.startsWith('data:')) {
+      pushUnique(trimmed);
+      return;
+    }
+    const proxied = `/api/logo?url=${encodeURIComponent(trimmed)}`;
+    // Never load raw i.imgur.com directly in the browser because deleted/rate-limited images return a 34641B placeholder image
+    if (/imgur\.com/i.test(trimmed)) {
+      pushUnique(proxied);
+      return;
+    }
+    if (trimmed.startsWith('http://')) {
+      pushUnique(proxied);
+      return;
+    }
+    try {
+      const parsed = new URL(trimmed);
+      if (PREFER_PROXY_HOST_RE.test(parsed.hostname)) {
+        pushUnique(proxied);
+        pushUnique(trimmed);
+      } else {
+        pushUnique(trimmed);
+        pushUnique(proxied);
+      }
+    } catch {
+      pushUnique(trimmed);
+    }
+  };
+
+  const known = getKnownTvLogo(channel.name);
+  const raw = (channel.logo || '').trim();
+  const lowTrustRaw =
+    !raw ||
+    /imgur\.com|wikimedia\.org|dsmart\.com\.tr|dosttv\.com|ibb\.co/i.test(raw);
+
+  if (known && lowTrustRaw) {
+    addWithProxy(known);
+    addWithProxy(raw);
+  } else {
+    addWithProxy(raw);
+    addWithProxy(known);
   }
 
   return out;

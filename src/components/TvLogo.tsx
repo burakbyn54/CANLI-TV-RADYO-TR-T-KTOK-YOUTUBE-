@@ -4,6 +4,7 @@ import {
   getStationColor,
   getStationHue,
   getStationMonogram,
+  getTvLogoSources,
   isWhiteLogoHint,
 } from '../utils/turkish';
 
@@ -14,19 +15,45 @@ interface TvLogoProps {
 }
 
 const resolvedTvLogoCache = new Map<string, string>();
+const darkBgTvLogoCache = new Map<string, boolean>();
 const failedTvUrlCache = new Set<string>();
 
-function buildTvLogoSources(rawLogo: string): string[] {
-  const trimmed = (rawLogo || '').trim();
-  if (!trimmed) return [];
-  if (trimmed.startsWith('/') || trimmed.startsWith('data:')) {
-    return [trimmed];
+function isGoogleFaviconSource(src: string): boolean {
+  return /google\.com(?:%2F|\/)s2(?:%2F|\/)favicons/i.test(src);
+}
+
+function isCorsSafeLogoSrc(src: string): boolean {
+  return src.startsWith('/') || src.startsWith('https://cdn.jsdelivr.net/');
+}
+
+function detectBrightTransparentLogo(img: HTMLImageElement): boolean {
+  try {
+    const canvas = document.createElement('canvas');
+    canvas.width = 24;
+    canvas.height = 24;
+    const ctx = canvas.getContext('2d', { willReadFrequently: true });
+    if (!ctx) return false;
+    ctx.drawImage(img, 0, 0, 24, 24);
+    const { data } = ctx.getImageData(0, 0, 24, 24);
+    let sumLum = 0;
+    let opaqueCount = 0;
+    let transparentCount = 0;
+    for (let i = 0; i < data.length; i += 4) {
+      const a = data[i + 3];
+      if (a < 40) {
+        transparentCount += 1;
+        continue;
+      }
+      sumLum += 0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2];
+      opaqueCount += 1;
+    }
+    if (opaqueCount === 0) return false;
+    const transparentRatio = transparentCount / (opaqueCount + transparentCount);
+    const avgLum = sumLum / opaqueCount;
+    return transparentRatio > 0.15 && avgLum > 195;
+  } catch {
+    return false;
   }
-  const proxied = `/api/logo?url=${encodeURIComponent(trimmed)}`;
-  if (/imgur\.com/i.test(trimmed)) {
-    return [proxied, trimmed];
-  }
-  return [trimmed, proxied];
 }
 
 export const TvLogo: React.FC<TvLogoProps> = ({
@@ -35,7 +62,7 @@ export const TvLogo: React.FC<TvLogoProps> = ({
   eager = false,
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
-  const rawSources = useMemo(() => buildTvLogoSources(channel.logo), [channel.logo]);
+  const rawSources = useMemo(() => getTvLogoSources(channel), [channel]);
   const sources = useMemo(() => {
     const verified = resolvedTvLogoCache.get(channel.id);
     const ordered = rawSources.filter((src) => !failedTvUrlCache.has(src));
@@ -49,6 +76,9 @@ export const TvLogo: React.FC<TvLogoProps> = ({
   const [index, setIndex] = useState(0);
   const [loaded, setLoaded] = useState(() => Boolean(cachedVerified && sources[0] === cachedVerified));
   const [inView, setInView] = useState(() => eager || Boolean(cachedVerified));
+  const [autoDarkBg, setAutoDarkBg] = useState(() =>
+    Boolean(cachedVerified && darkBgTvLogoCache.get(cachedVerified))
+  );
 
   const activeSrc = index < sources.length ? sources[index] : '';
 
@@ -56,6 +86,7 @@ export const TvLogo: React.FC<TvLogoProps> = ({
     const verified = resolvedTvLogoCache.get(channel.id);
     setIndex(0);
     setLoaded(Boolean(verified));
+    setAutoDarkBg(Boolean(verified && darkBgTvLogoCache.get(verified)));
     if (eager || verified) {
       setInView(true);
     }
@@ -102,13 +133,15 @@ export const TvLogo: React.FC<TvLogoProps> = ({
       resolvedTvLogoCache.delete(channel.id);
     }
     setLoaded(false);
+    setAutoDarkBg(false);
     setIndex((prev) => prev + 1);
   };
 
   const monogram = useMemo(() => getStationMonogram(channel.name), [channel.name]);
   const baseColor = useMemo(() => getStationColor(channel.name), [channel.name]);
   const hue = useMemo(() => getStationHue(channel.name), [channel.name]);
-  const darkLogoBg = isWhiteLogoHint(activeSrc);
+  const darkLogoBg = autoDarkBg || isWhiteLogoHint(activeSrc);
+  const corsSafe = isCorsSafeLogoSrc(activeSrc);
 
   return (
     <div
@@ -131,15 +164,20 @@ export const TvLogo: React.FC<TvLogoProps> = ({
           src={activeSrc}
           alt={`${channel.name} logosu`}
           referrerPolicy="no-referrer"
+          crossOrigin={corsSafe ? 'anonymous' : undefined}
           loading="eager"
           decoding="async"
           onError={() => advance(activeSrc)}
           onLoad={(e) => {
             const img = e.currentTarget;
-            if (img.naturalWidth > 0 && img.naturalWidth < 2) {
+            const minWidth = isGoogleFaviconSource(activeSrc) ? 24 : 2;
+            if (img.naturalWidth > 0 && img.naturalWidth < minWidth) {
               advance(activeSrc);
               return;
             }
+            const needsDark = corsSafe ? detectBrightTransparentLogo(img) : false;
+            darkBgTvLogoCache.set(activeSrc, needsDark);
+            setAutoDarkBg(needsDark);
             resolvedTvLogoCache.set(channel.id, activeSrc);
             setLoaded(true);
           }}

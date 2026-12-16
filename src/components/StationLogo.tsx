@@ -16,10 +16,45 @@ interface StationLogoProps {
 
 // Session-wide verified & failed logo caches so logos never disappear across tab switches or scrolls
 const resolvedLogoCache = new Map<string, string>();
+const darkBgLogoCache = new Map<string, boolean>();
 const failedUrlCache = new Set<string>();
 
 function isGoogleFaviconSource(src: string): boolean {
   return /google\.com(?:%2F|\/)s2(?:%2F|\/)favicons/i.test(src);
+}
+
+function isCorsSafeLogoSrc(src: string): boolean {
+  return src.startsWith('/') || src.startsWith('https://cdn.jsdelivr.net/');
+}
+
+function detectBrightTransparentLogo(img: HTMLImageElement): boolean {
+  try {
+    const canvas = document.createElement('canvas');
+    canvas.width = 24;
+    canvas.height = 24;
+    const ctx = canvas.getContext('2d', { willReadFrequently: true });
+    if (!ctx) return false;
+    ctx.drawImage(img, 0, 0, 24, 24);
+    const { data } = ctx.getImageData(0, 0, 24, 24);
+    let sumLum = 0;
+    let opaqueCount = 0;
+    let transparentCount = 0;
+    for (let i = 0; i < data.length; i += 4) {
+      const a = data[i + 3];
+      if (a < 40) {
+        transparentCount += 1;
+        continue;
+      }
+      sumLum += 0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2];
+      opaqueCount += 1;
+    }
+    if (opaqueCount === 0) return false;
+    const transparentRatio = transparentCount / (opaqueCount + transparentCount);
+    const avgLum = sumLum / opaqueCount;
+    return transparentRatio > 0.15 && avgLum > 195;
+  } catch {
+    return false;
+  }
 }
 
 export const StationLogo: React.FC<StationLogoProps> = ({
@@ -43,6 +78,9 @@ export const StationLogo: React.FC<StationLogoProps> = ({
   const [index, setIndex] = useState(0);
   const [loaded, setLoaded] = useState(() => Boolean(cachedVerified && sources[0] === cachedVerified));
   const [inView, setInView] = useState(() => eager || Boolean(cachedVerified));
+  const [autoDarkBg, setAutoDarkBg] = useState(() =>
+    Boolean(cachedVerified && darkBgLogoCache.get(cachedVerified))
+  );
 
   const activeSrc = index < sources.length ? sources[index] : '';
 
@@ -50,6 +88,7 @@ export const StationLogo: React.FC<StationLogoProps> = ({
     const verified = resolvedLogoCache.get(station.stationuuid);
     setIndex(0);
     setLoaded(Boolean(verified));
+    setAutoDarkBg(Boolean(verified && darkBgLogoCache.get(verified)));
     if (eager || verified) {
       setInView(true);
     }
@@ -97,13 +136,15 @@ export const StationLogo: React.FC<StationLogoProps> = ({
       resolvedLogoCache.delete(station.stationuuid);
     }
     setLoaded(false);
+    setAutoDarkBg(false);
     setIndex((prev) => prev + 1);
   };
 
   const monogram = useMemo(() => getStationMonogram(station.name), [station.name]);
   const baseColor = useMemo(() => getStationColor(station.name), [station.name]);
   const hue = useMemo(() => getStationHue(station.name), [station.name]);
-  const darkLogoBg = isWhiteLogoHint(activeSrc);
+  const darkLogoBg = autoDarkBg || isWhiteLogoHint(activeSrc);
+  const corsSafe = isCorsSafeLogoSrc(activeSrc);
 
   return (
     <div
@@ -128,6 +169,7 @@ export const StationLogo: React.FC<StationLogoProps> = ({
           src={activeSrc}
           alt={`${station.name} logosu`}
           referrerPolicy="no-referrer"
+          crossOrigin={corsSafe ? 'anonymous' : undefined}
           loading="eager"
           decoding="async"
           onError={() => advance(activeSrc)}
@@ -138,6 +180,9 @@ export const StationLogo: React.FC<StationLogoProps> = ({
               advance(activeSrc);
               return;
             }
+            const needsDark = corsSafe ? detectBrightTransparentLogo(img) : false;
+            darkBgLogoCache.set(activeSrc, needsDark);
+            setAutoDarkBg(needsDark);
             resolvedLogoCache.set(station.stationuuid, activeSrc);
             setLoaded(true);
           }}
