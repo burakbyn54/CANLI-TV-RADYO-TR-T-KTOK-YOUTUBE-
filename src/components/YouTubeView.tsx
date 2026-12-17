@@ -14,7 +14,6 @@ import {
   Minimize2,
   Play,
   RefreshCw,
-  RotateCw,
   Search,
   Share2,
   Trash2,
@@ -255,66 +254,6 @@ export const YouTubeView: React.FC<YouTubeViewProps> = ({
   const channelRequestKeyRef = useRef<string>('');
   const loadingMoreRef = useRef(false);
   const channelSentinelRef = useRef<HTMLDivElement | null>(null);
-  const watchPlayerWrapRef = useRef<HTMLDivElement | null>(null);
-  const [watchCssLandscape, setWatchCssLandscape] = useState(false);
-
-  const toggleWatchLandscape = useCallback(async () => {
-    if (watchCssLandscape) {
-      setWatchCssLandscape(false);
-      return;
-    }
-    if (document.fullscreenElement) {
-      await document.exitFullscreen().catch(() => {});
-      try {
-        (screen.orientation as { unlock?: () => void } | undefined)?.unlock?.();
-      } catch {
-        // ignore
-      }
-      return;
-    }
-    const el = watchPlayerWrapRef.current;
-    let lockedNative = false;
-    if (el?.requestFullscreen) {
-      try {
-        await el.requestFullscreen();
-        const orientationApi = screen.orientation as {
-          lock?: (o: 'landscape' | 'portrait' | 'any') => Promise<void>;
-        } | undefined;
-        if (orientationApi?.lock) {
-          await orientationApi.lock('landscape');
-          lockedNative = true;
-        }
-      } catch {
-        lockedNative = false;
-      }
-    }
-    if (!lockedNative && window.innerWidth <= window.innerHeight) {
-      if (document.fullscreenElement) {
-        await document.exitFullscreen().catch(() => {});
-      }
-      setWatchCssLandscape(true);
-    }
-  }, [watchCssLandscape]);
-
-  useEffect(() => {
-    const onResizeOrRotate = () => {
-      if (window.innerWidth > window.innerHeight) {
-        setWatchCssLandscape(false);
-      }
-    };
-    window.addEventListener('resize', onResizeOrRotate);
-    window.addEventListener('orientationchange', onResizeOrRotate);
-    return () => {
-      window.removeEventListener('resize', onResizeOrRotate);
-      window.removeEventListener('orientationchange', onResizeOrRotate);
-    };
-  }, []);
-
-  useEffect(() => {
-    if (!activeVideo) {
-      setWatchCssLandscape(false);
-    }
-  }, [activeVideo]);
 
   useEffect(() => {
     channelDetailsRef.current = channelDetails;
@@ -985,15 +924,6 @@ export const YouTubeView: React.FC<YouTubeViewProps> = ({
 
               <button
                 type="button"
-                onClick={toggleWatchLandscape}
-                className="lg:hidden min-h-[40px] px-3.5 rounded-xl bg-white dark:bg-[#10131b] border border-stone-200/90 dark:border-white/[0.08] text-xs font-semibold inline-flex items-center gap-2 hover:bg-stone-50 dark:hover:bg-white/[0.06] transition cursor-pointer"
-              >
-                <RotateCw className="w-4 h-4 text-rose-500" />
-                <span>{watchCssLandscape ? 'Dikey' : 'Yatay İzle'}</span>
-              </button>
-
-              <button
-                type="button"
                 onClick={() => setTheaterMode((t) => !t)}
                 className="hidden lg:inline-flex min-h-[40px] px-3.5 rounded-xl bg-white dark:bg-[#10131b] border border-stone-200/90 dark:border-white/[0.08] text-xs font-semibold items-center gap-2 hover:bg-stone-50 dark:hover:bg-white/[0.06] transition cursor-pointer"
               >
@@ -1010,36 +940,12 @@ export const YouTubeView: React.FC<YouTubeViewProps> = ({
           >
             <div className={theaterMode ? 'space-y-4' : 'lg:col-span-8 space-y-4'}>
               <div
-                ref={watchPlayerWrapRef}
-                style={
-                  watchCssLandscape
-                    ? {
-                        width: '100dvh',
-                        height: '100vw',
-                        top: '50%',
-                        left: '50%',
-                        transform: 'translate(-50%, -50%) rotate(90deg)',
-                      }
-                    : undefined
-                }
                 className={
-                  watchCssLandscape
-                    ? 'fixed z-50 bg-black overflow-hidden'
-                    : activeVideo.isShort && !theaterMode
+                  activeVideo.isShort && !theaterMode
                     ? 'w-full max-w-[360px] mx-auto aspect-[9/16] rounded-2xl overflow-hidden bg-black ring-1 ring-black/10 dark:ring-white/10 shadow-2xl'
                     : 'w-full aspect-video rounded-2xl overflow-hidden bg-black ring-1 ring-black/10 dark:ring-white/10 shadow-2xl'
                 }
               >
-                {watchCssLandscape && (
-                  <button
-                    type="button"
-                    onClick={() => setWatchCssLandscape(false)}
-                    className="absolute top-3 right-3 z-20 min-h-[40px] px-3 rounded-xl bg-black/75 border border-white/20 text-white text-xs font-bold inline-flex items-center gap-1.5 backdrop-blur-md cursor-pointer"
-                  >
-                    <X className="w-4 h-4" />
-                    <span>Dikey'e dön</span>
-                  </button>
-                )}
                 <iframe
                   key={activeVideo.id}
                   src={`https://www.youtube.com/embed/${encodeURIComponent(activeVideo.id)}?autoplay=1&mute=0&rel=0&playsinline=1`}
