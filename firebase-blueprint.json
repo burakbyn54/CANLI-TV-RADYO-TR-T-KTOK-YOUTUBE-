@@ -32,7 +32,7 @@
     },
     "UserPreferences": {
       "title": "UserPreferences",
-      "description": "Synced radio favorites, recent stations, audio equalizer, volume, alarm, and theme preferences.",
+      "description": "Synced radio favorites, recent stations, volume, alarm, and theme preferences.",
       "type": "object",
       "properties": {
         "ownerId": {
@@ -52,11 +52,6 @@
         "themeMode": {
           "type": "string",
           "enum": ["auto", "light", "dark"],
-          "maxLength": 16
-        },
-        "eqPreset": {
-          "type": "string",
-          "enum": ["normal", "bass", "vocal", "night"],
           "maxLength": 16
         },
         "volume": {
@@ -79,7 +74,6 @@
         "favorites",
         "recents",
         "themeMode",
-        "eqPreset",
         "volume",
         "muted",
         "alarm",

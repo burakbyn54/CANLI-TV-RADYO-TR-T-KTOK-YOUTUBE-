@@ -32,7 +32,70 @@ type StreamStatus = 'connecting' | 'playing' | 'buffering' | 'paused' | 'error';
 
 interface WebkitVideoElement extends HTMLVideoElement {
   webkitEnterFullscreen?: () => void;
+  webkitExitFullscreen?: () => void;
   webkitDisplayingFullscreen?: boolean;
+}
+
+interface WebkitDocument extends Document {
+  webkitFullscreenElement?: Element | null;
+  webkitExitFullscreen?: () => Promise<void> | void;
+}
+
+interface WebkitHTMLElement extends HTMLDivElement {
+  webkitRequestFullscreen?: () => Promise<void> | void;
+}
+
+interface LockableScreenOrientation {
+  lock?: (orientation: 'landscape' | 'portrait' | 'any') => Promise<void>;
+  unlock?: () => void;
+}
+
+function getActiveFullscreenElement(): Element | null {
+  const doc = document as WebkitDocument;
+  return document.fullscreenElement || doc.webkitFullscreenElement || null;
+}
+
+async function requestElementFullscreen(el: HTMLElement | null): Promise<boolean> {
+  if (!el) return false;
+  const wk = el as WebkitHTMLElement;
+  try {
+    if (el.requestFullscreen) {
+      await el.requestFullscreen();
+      return true;
+    }
+    if (wk.webkitRequestFullscreen) {
+      await wk.webkitRequestFullscreen();
+      return true;
+    }
+  } catch {
+    return false;
+  }
+  return false;
+}
+
+async function exitAnyFullscreen(video?: WebkitVideoElement | null): Promise<void> {
+  const doc = document as WebkitDocument;
+  try {
+    if (document.fullscreenElement) {
+      await document.exitFullscreen();
+    } else if (doc.webkitFullscreenElement && doc.webkitExitFullscreen) {
+      await doc.webkitExitFullscreen();
+    }
+  } catch {
+    // ignore
+  }
+  try {
+    if (video?.webkitDisplayingFullscreen && video.webkitExitFullscreen) {
+      video.webkitExitFullscreen();
+    }
+  } catch {
+    // ignore
+  }
+  try {
+    (screen.orientation as LockableScreenOrientation | undefined)?.unlock?.();
+  } catch {
+    // ignore
+  }
 }
 
 export const TvPlayer: React.FC<TvPlayerProps> = ({
@@ -45,6 +108,7 @@ export const TvPlayer: React.FC<TvPlayerProps> = ({
   onNext,
   onToggleFavorite,
 }) => {
+  const dialogRef = useRef<HTMLDivElement | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const hlsRef = useRef<Hls | null>(null);
@@ -55,8 +119,19 @@ export const TvPlayer: React.FC<TvPlayerProps> = ({
   const [isMuted, setIsMuted] = useState(false);
   const [volume, setVolume] = useState(1);
   const [isFullscreen, setIsFullscreen] = useState(false);
+  const [isCompactLandscape, setIsCompactLandscape] = useState(() =>
+    typeof window !== 'undefined'
+      ? window.innerWidth > window.innerHeight && window.innerHeight <= 620
+      : false
+  );
+  const [cssLandscape, setCssLandscape] = useState(false);
+  const [controlsVisible, setControlsVisible] = useState(true);
   const [attemptIndex, setAttemptIndex] = useState(0);
   const [retryNonce, setRetryNonce] = useState(0);
+  const [ytFallbackId, setYtFallbackId] = useState<string | null>(null);
+  const [resolvingFallback, setResolvingFallback] = useState(false);
+
+  const isLandscapeTheater = isCompactLandscape || cssLandscape || isFullscreen;
 
   // Build ordered playback candidate list: HTTPS direct + proxy fallback, HTTP proxy directly
   const candidates = useMemo(() => {
@@ -80,7 +155,36 @@ export const TvPlayer: React.FC<TvPlayerProps> = ({
     setErrorMsg(null);
     setStatus('connecting');
     setIsPaused(false);
+    setYtFallbackId(null);
+    setResolvingFallback(false);
   }, [channel?.id]);
+
+  // Reset landscape & unlock orientation when player closes
+  useEffect(() => {
+    if (!channel) {
+      setCssLandscape(false);
+      exitAnyFullscreen(videoRef.current as WebkitVideoElement | null);
+    }
+  }, [channel]);
+
+  // Track physical viewport rotation / compact landscape dimensions
+  useEffect(() => {
+    const updateOrientation = () => {
+      const landscape = window.innerWidth > window.innerHeight;
+      const compact = landscape && window.innerHeight <= 620;
+      setIsCompactLandscape(compact);
+      if (landscape) {
+        setCssLandscape(false);
+      }
+    };
+    updateOrientation();
+    window.addEventListener('resize', updateOrientation);
+    window.addEventListener('orientationchange', updateOrientation);
+    return () => {
+      window.removeEventListener('resize', updateOrientation);
+      window.removeEventListener('orientationchange', updateOrientation);
+    };
+  }, []);
 
   // Sync mute & volume to video element
   useEffect(() => {
@@ -90,30 +194,107 @@ export const TvPlayer: React.FC<TvPlayerProps> = ({
     v.muted = isMuted;
   }, [volume, isMuted, channel?.id]);
 
-  // Track browser fullscreen state
+  // Track browser & iOS WebKit fullscreen state
   useEffect(() => {
+    const v = videoRef.current as WebkitVideoElement | null;
     const onFsChange = () => {
-      setIsFullscreen(Boolean(document.fullscreenElement));
+      const active = Boolean(getActiveFullscreenElement() || v?.webkitDisplayingFullscreen);
+      setIsFullscreen(active);
+      if (!active) {
+        try {
+          (screen.orientation as LockableScreenOrientation | undefined)?.unlock?.();
+        } catch {
+          // ignore
+        }
+      }
     };
+    const onWebkitBegin = () => setIsFullscreen(true);
+    const onWebkitEnd = () => setIsFullscreen(false);
+
     document.addEventListener('fullscreenchange', onFsChange);
-    return () => document.removeEventListener('fullscreenchange', onFsChange);
+    document.addEventListener('webkitfullscreenchange', onFsChange);
+    v?.addEventListener('webkitbeginfullscreen', onWebkitBegin);
+    v?.addEventListener('webkitendfullscreen', onWebkitEnd);
+    return () => {
+      document.removeEventListener('fullscreenchange', onFsChange);
+      document.removeEventListener('webkitfullscreenchange', onFsChange);
+      v?.removeEventListener('webkitbeginfullscreen', onWebkitBegin);
+      v?.removeEventListener('webkitendfullscreen', onWebkitEnd);
+    };
+  }, [channel?.id]);
+
+  // Auto-hide theater overlay controls quickly while playing in landscape theater
+  useEffect(() => {
+    if (!isLandscapeTheater) {
+      setControlsVisible(true);
+      return;
+    }
+    if (!controlsVisible || status !== 'playing') return;
+    const timer = window.setTimeout(() => {
+      setControlsVisible(false);
+    }, 2400);
+    return () => window.clearTimeout(timer);
+  }, [isLandscapeTheater, controlsVisible, status, channel?.id]);
+
+  const revealControls = useCallback(() => {
+    setControlsVisible(true);
   }, []);
 
-  // Attach HLS stream with automatic fallback to proxy & alt streams
+  // Attach HLS stream with automatic fallback to proxy, alt streams, and live YouTube stream
   useEffect(() => {
     const video = videoRef.current;
-    if (!channel || !video || candidates.length === 0) return;
+    if (!channel) return;
+
+    if (ytFallbackId) return;
 
     const currentCandidate = candidates[attemptIndex];
     if (!currentCandidate) {
-      setStatus('error');
-      setErrorMsg(
-        channel.geoBlocked
-          ? 'Bu kanal Türkiye dışından erişime kısıtlı veya yayın şu an kapalı olabilir.'
-          : 'Yayın şu an açılamıyor. Alternatif bir kanal seçebilir veya yeniden deneyebilirsin.'
-      );
-      return;
+      let cancelled = false;
+      setResolvingFallback(true);
+      setStatus('connecting');
+      setErrorMsg(null);
+
+      if (hlsRef.current) {
+        hlsRef.current.destroy();
+        hlsRef.current = null;
+      }
+
+      fetch(`/api/tv/live-fallback?name=${encodeURIComponent(channel.name)}`)
+        .then((res) => (res.ok ? res.json() : { videoId: null }))
+        .then((data: { videoId?: string | null }) => {
+          if (cancelled) return;
+          setResolvingFallback(false);
+          if (data?.videoId) {
+            setYtFallbackId(data.videoId);
+            setIsPaused(false);
+            setStatus('playing');
+            setErrorMsg(null);
+          } else {
+            setStatus('error');
+            setErrorMsg(
+              channel.geoBlocked
+                ? 'Bu kanal Türkiye dışından erişime kısıtlı veya yayın şu an kapalı olabilir.'
+                : 'Yayın şu an açılamıyor. Lütfen yeniden deneyin veya başka bir kanal seçin.'
+            );
+          }
+        })
+        .catch(() => {
+          if (cancelled) return;
+          setResolvingFallback(false);
+          setStatus('error');
+          setErrorMsg(
+            channel.geoBlocked
+              ? 'Bu kanal Türkiye dışından erişime kısıtlı veya yayın şu an kapalı olabilir.'
+              : 'Yayın şu an açılamıyor. Lütfen yeniden deneyin veya başka bir kanal seçin.'
+          );
+        });
+
+      return () => {
+        cancelled = true;
+      };
     }
+
+    if (!video) return;
 
     let destroyed = false;
     setStatus('connecting');
@@ -126,16 +307,7 @@ export const TvPlayer: React.FC<TvPlayerProps> = ({
 
     const advanceCandidate = () => {
       if (destroyed) return;
-      if (attemptIndex + 1 < candidates.length) {
-        setAttemptIndex((prev) => prev + 1);
-      } else {
-        setStatus('error');
-        setErrorMsg(
-          channel.geoBlocked
-            ? 'Bu kanal Türkiye dışından erişime kısıtlı veya yayın şu an kapalı olabilir.'
-            : 'Yayın şu an açılamıyor. Yeniden dene veya başka bir kanal seç.'
-        );
-      }
+      setAttemptIndex((prev) => prev + 1);
     };
 
     const startPlay = () => {
@@ -172,9 +344,9 @@ export const TvPlayer: React.FC<TvPlayerProps> = ({
         enableWorker: true,
         lowLatencyMode: true,
         maxBufferLength: 20,
-        manifestLoadingTimeOut: 9000,
-        levelLoadingTimeOut: 9000,
-        fragLoadingTimeOut: 12000,
+        manifestLoadingTimeOut: 3800,
+        levelLoadingTimeOut: 4200,
+        fragLoadingTimeOut: 8500,
       });
       hlsRef.current = hls;
 
@@ -244,29 +416,122 @@ export const TvPlayer: React.FC<TvPlayerProps> = ({
     } else {
       v.pause();
     }
+    setControlsVisible(true);
   }, []);
 
-  const toggleFullscreen = useCallback(() => {
+  const handleVideoTap = useCallback(() => {
+    if (isLandscapeTheater) {
+      setControlsVisible((v) => !v);
+    } else {
+      togglePlayPause();
+    }
+  }, [isLandscapeTheater, togglePlayPause]);
+
+  // Single clean Fullscreen toggle: on mobile portrait automatically enters horizontal fullscreen,
+  // on landscape phones / tablets / PCs / smartboards toggles native fullscreen cleanly.
+  const toggleFullscreen = useCallback(async () => {
+    setControlsVisible(true);
     const v = videoRef.current as WebkitVideoElement | null;
-    const box = containerRef.current;
-    if (document.fullscreenElement) {
-      document.exitFullscreen().catch(() => {});
+    const host = dialogRef.current || containerRef.current;
+
+    if (cssLandscape) {
+      setCssLandscape(false);
+      await exitAnyFullscreen(v);
+      setIsFullscreen(false);
       return;
     }
-    if (box?.requestFullscreen) {
-      box.requestFullscreen().catch(() => {
-        if (v?.webkitEnterFullscreen) v.webkitEnterFullscreen();
-      });
-    } else if (v?.webkitEnterFullscreen) {
-      v.webkitEnterFullscreen();
+
+    if (getActiveFullscreenElement() || v?.webkitDisplayingFullscreen) {
+      await exitAnyFullscreen(v);
+      setIsFullscreen(false);
+      return;
     }
-  }, []);
+
+    const enteredNative = await requestElementFullscreen(host);
+    if (enteredNative) {
+      setIsFullscreen(true);
+      if (window.innerWidth <= window.innerHeight) {
+        let lockedNative = false;
+        try {
+          const orientationApi = screen.orientation as LockableScreenOrientation | undefined;
+          if (orientationApi?.lock) {
+            await orientationApi.lock('landscape');
+            lockedNative = true;
+          }
+        } catch {
+          lockedNative = false;
+        }
+        if (!lockedNative) {
+          await exitAnyFullscreen(v);
+          setIsFullscreen(false);
+          setCssLandscape(true);
+        }
+      }
+      return;
+    }
+
+    if (window.innerWidth <= window.innerHeight) {
+      setCssLandscape(true);
+      return;
+    }
+
+    if (v?.webkitEnterFullscreen) {
+      try {
+        v.webkitEnterFullscreen();
+      } catch {
+        // ignore
+      }
+    }
+  }, [cssLandscape]);
+
+  const handleClose = useCallback(() => {
+    setCssLandscape(false);
+    setIsFullscreen(false);
+    exitAnyFullscreen(videoRef.current as WebkitVideoElement | null);
+    onClose();
+  }, [onClose]);
+
+  // PC, Tablet & Smartboard keyboard / remote shortcuts
+  useEffect(() => {
+    if (!channel) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA')) return;
+
+      if (e.key === 'ArrowLeft' || e.key === 'MediaTrackPrevious') {
+        e.preventDefault();
+        onPrev();
+      } else if (e.key === 'ArrowRight' || e.key === 'MediaTrackNext') {
+        e.preventDefault();
+        onNext();
+      } else if (e.key.toLowerCase() === 'f') {
+        e.preventDefault();
+        void toggleFullscreen();
+      } else if (e.key.toLowerCase() === 'm') {
+        e.preventDefault();
+        setIsMuted((m) => !m);
+      } else if (e.key === ' ' && (!target || target.tagName !== 'BUTTON')) {
+        e.preventDefault();
+        togglePlayPause();
+      } else if (e.key === 'Escape' && !getActiveFullscreenElement()) {
+        e.preventDefault();
+        if (cssLandscape) {
+          setCssLandscape(false);
+        } else {
+          handleClose();
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [channel, cssLandscape, handleClose, onNext, onPrev, toggleFullscreen, togglePlayPause]);
 
   const handleRetry = useCallback(() => {
     setAttemptIndex(0);
     setRetryNonce((n) => n + 1);
     setErrorMsg(null);
     setStatus('connecting');
+    setControlsVisible(true);
   }, []);
 
   // Quick zap strip: same-category channels near current channel
@@ -284,21 +549,50 @@ export const TvPlayer: React.FC<TvPlayerProps> = ({
 
   const metaLine = [channel.categoryLabel, channel.quality].filter(Boolean).join(' · ');
 
+  const rotatedStyle: React.CSSProperties | undefined = cssLandscape
+    ? {
+        width: '100dvh',
+        height: '100vw',
+        top: '50%',
+        left: '50%',
+        transform: 'translate(-50%, -50%) rotate(90deg)',
+      }
+    : undefined;
+
   return (
     <div
+      ref={dialogRef}
       role="dialog"
       aria-modal="true"
       aria-label={`${channel.name} canlı TV oynatıcı`}
-      className="fixed inset-0 z-50 bg-[#06080d]/95 backdrop-blur-xl text-white flex flex-col overflow-hidden"
+      style={rotatedStyle}
+      className={
+        cssLandscape
+          ? 'fixed z-50 bg-black text-white flex flex-col overflow-hidden'
+          : isCompactLandscape || isFullscreen
+          ? 'fixed inset-0 z-50 bg-black text-white flex flex-col overflow-hidden'
+          : 'fixed inset-0 z-50 bg-[#06080d]/95 backdrop-blur-xl text-white flex flex-col overflow-hidden'
+      }
     >
       {/* Top Broadcast Header */}
-      <header className="flex items-center justify-between gap-3 px-4 sm:px-6 pt-[max(0.85rem,env(safe-area-inset-top))] pb-3 border-b border-white/[0.08] shrink-0">
+      <header
+        onClick={revealControls}
+        className={
+          isLandscapeTheater
+            ? `absolute top-0 inset-x-0 z-20 flex items-center justify-between gap-3 pl-[max(1rem,env(safe-area-inset-left))] pr-[max(1rem,env(safe-area-inset-right))] pt-[max(0.65rem,env(safe-area-inset-top))] pb-6 bg-gradient-to-b from-black/85 via-black/50 to-transparent transition-opacity duration-200 ${
+                controlsVisible || status === 'error'
+                  ? 'opacity-100 pointer-events-auto'
+                  : 'opacity-0 pointer-events-none'
+              }`
+            : 'flex items-center justify-between gap-3 px-4 sm:px-6 pt-[max(0.85rem,env(safe-area-inset-top))] pb-3 border-b border-white/[0.08] shrink-0'
+        }
+      >
         <div className="flex items-center gap-3 min-w-0">
-          <div className="w-11 h-11 rounded-xl overflow-hidden ring-1 ring-white/15 shrink-0">
+          <div className="w-10 h-10 sm:w-11 sm:h-11 rounded-xl overflow-hidden ring-1 ring-white/15 shrink-0">
             <TvLogo channel={channel} eager className="p-0.5" />
           </div>
           <div className="min-w-0">
-            <h2 className="text-base sm:text-lg font-extrabold tracking-tight truncate">
+            <h2 className="text-sm sm:text-lg font-extrabold tracking-tight truncate">
               {channel.name}
             </h2>
             <div className="flex items-center gap-1.5 text-xs text-stone-300 truncate">
@@ -337,7 +631,7 @@ export const TvPlayer: React.FC<TvPlayerProps> = ({
 
           <button
             type="button"
-            onClick={onClose}
+            onClick={handleClose}
             aria-label="TV oynatıcıyı kapat"
             className="min-w-[44px] min-h-[44px] rounded-xl bg-white/[0.08] hover:bg-white/[0.16] text-white flex items-center justify-center transition cursor-pointer"
           >
@@ -347,31 +641,59 @@ export const TvPlayer: React.FC<TvPlayerProps> = ({
       </header>
 
       {/* Main Video Stage */}
-      <div className="flex-1 min-h-0 flex flex-col justify-center px-3 sm:px-6 py-3 gap-3 max-w-6xl w-full mx-auto">
+      <div
+        className={
+          isLandscapeTheater
+            ? 'relative flex-1 min-h-0 w-full h-full flex flex-col'
+            : 'flex-1 min-h-0 flex flex-col justify-center px-3 sm:px-6 lg:px-10 py-3 gap-3 max-w-7xl 2xl:max-w-[1600px] w-full mx-auto'
+        }
+      >
         <div
           ref={containerRef}
-          className="relative w-full flex-1 min-h-[220px] max-h-[65vh] bg-black rounded-2xl overflow-hidden ring-1 ring-white/12 shadow-2xl flex items-center justify-center"
+          className={
+            isLandscapeTheater
+              ? 'relative w-full h-full flex-1 bg-black overflow-hidden flex items-center justify-center'
+              : 'relative w-full flex-1 min-h-[240px] max-h-[68vh] bg-black rounded-2xl overflow-hidden ring-1 ring-white/12 shadow-2xl flex items-center justify-center'
+          }
         >
-          <video
-            ref={videoRef}
-            playsInline
-            autoPlay
-            onClick={togglePlayPause}
-            className="w-full h-full object-contain cursor-pointer"
-          />
+          {ytFallbackId ? (
+            <iframe
+              key={ytFallbackId}
+              src={`https://www.youtube.com/embed/${encodeURIComponent(ytFallbackId)}?autoplay=1&mute=${
+                isMuted ? 1 : 0
+              }&rel=0&playsinline=1`}
+              title={`${channel.name} Canlı Yayın`}
+              allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
+              allowFullScreen
+              className="w-full h-full border-0"
+            />
+          ) : (
+            <video
+              ref={videoRef}
+              playsInline
+              autoPlay
+              onClick={handleVideoTap}
+              onDoubleClick={toggleFullscreen}
+              className="w-full h-full cursor-pointer object-contain"
+            />
+          )}
 
           {/* Connecting / Buffering / Error Overlay */}
-          {(status === 'connecting' || status === 'buffering') && !errorMsg && (
+          {(status === 'connecting' || status === 'buffering' || resolvingFallback) && !errorMsg && !ytFallbackId && (
             <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center bg-black/45 gap-3">
               <div className="w-11 h-11 rounded-full border-2 border-white/25 border-t-rose-500 animate-spin" />
               <span className="text-sm font-semibold text-stone-200">
-                {status === 'connecting' ? 'Yayın açılıyor…' : 'Tamponlanıyor…'}
+                {resolvingFallback
+                  ? 'Yayın bağlantısı kuruluyor…'
+                  : status === 'connecting'
+                  ? 'Yayın açılıyor…'
+                  : 'Tamponlanıyor…'}
               </span>
             </div>
           )}
 
           {status === 'error' && errorMsg && (
-            <div className="absolute inset-0 flex flex-col items-center justify-center bg-black/85 p-6 text-center gap-3">
+            <div className="absolute inset-0 z-10 flex flex-col items-center justify-center bg-black/85 p-6 text-center gap-3">
               <div className="w-12 h-12 rounded-2xl bg-rose-500/15 text-rose-400 flex items-center justify-center">
                 <ShieldAlert className="w-6 h-6" />
               </div>
@@ -399,122 +721,147 @@ export const TvPlayer: React.FC<TvPlayerProps> = ({
           )}
         </div>
 
-        {/* Transport & Volume Controls */}
-        <div className="flex flex-wrap items-center justify-between gap-2 bg-white/[0.06] border border-white/[0.08] rounded-2xl px-3 py-2 shrink-0">
-          <div className="flex items-center gap-1.5">
-            <button
-              type="button"
-              onClick={onPrev}
-              aria-label="Önceki TV kanalı"
-              className="min-w-[44px] min-h-[44px] rounded-xl bg-white/[0.07] hover:bg-white/[0.15] flex items-center justify-center transition cursor-pointer"
-            >
-              <ChevronLeft className="w-5 h-5" />
-            </button>
+        {/* Bottom Controls + Quick Zap */}
+        <div
+          onClick={revealControls}
+          className={
+            isLandscapeTheater
+              ? `absolute bottom-0 inset-x-0 z-20 flex flex-col gap-2 pl-[max(1rem,env(safe-area-inset-left))] pr-[max(1rem,env(safe-area-inset-right))] pt-8 pb-[max(0.65rem,env(safe-area-inset-bottom))] bg-gradient-to-t from-black/90 via-black/65 to-transparent transition-opacity duration-200 ${
+                  controlsVisible || status === 'paused' || status === 'error'
+                    ? 'opacity-100 pointer-events-auto'
+                    : 'opacity-0 pointer-events-none'
+                }`
+              : 'flex flex-col gap-3 shrink-0'
+          }
+        >
+          {/* Transport & Volume Controls */}
+          <div
+            className={
+              isLandscapeTheater
+                ? 'flex flex-wrap items-center justify-between gap-2 bg-black/55 backdrop-blur-md border border-white/15 rounded-2xl px-3 py-1.5'
+                : 'flex flex-wrap items-center justify-between gap-2 bg-white/[0.06] border border-white/[0.08] rounded-2xl px-3 py-2 shrink-0'
+            }
+          >
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={onPrev}
+                aria-label="Önceki TV kanalı"
+                className="min-w-[44px] min-h-[44px] rounded-xl bg-white/[0.08] hover:bg-white/[0.16] flex items-center justify-center transition cursor-pointer"
+              >
+                <ChevronLeft className="w-5 h-5" />
+              </button>
 
-            <button
-              type="button"
-              onClick={togglePlayPause}
-              aria-label={isPaused ? 'Oynat' : 'Duraklat'}
-              className="min-w-[48px] min-h-[44px] px-3 rounded-xl bg-rose-600 hover:bg-rose-500 text-white flex items-center justify-center gap-1.5 font-semibold text-sm transition cursor-pointer"
-            >
-              {isPaused ? (
-                <Play className="w-4 h-4 fill-current" />
-              ) : (
-                <Pause className="w-4 h-4 fill-current" />
-              )}
-            </button>
+              <button
+                type="button"
+                onClick={togglePlayPause}
+                aria-label={isPaused ? 'Oynat' : 'Duraklat'}
+                className="min-w-[48px] min-h-[44px] px-3 rounded-xl bg-rose-600 hover:bg-rose-500 text-white flex items-center justify-center gap-1.5 font-semibold text-sm transition cursor-pointer"
+              >
+                {isPaused ? (
+                  <Play className="w-4 h-4 fill-current" />
+                ) : (
+                  <Pause className="w-4 h-4 fill-current" />
+                )}
+              </button>
 
-            <button
-              type="button"
-              onClick={onNext}
-              aria-label="Sonraki TV kanalı"
-              className="min-w-[44px] min-h-[44px] rounded-xl bg-white/[0.07] hover:bg-white/[0.15] flex items-center justify-center transition cursor-pointer"
-            >
-              <ChevronRight className="w-5 h-5" />
-            </button>
+              <button
+                type="button"
+                onClick={onNext}
+                aria-label="Sonraki TV kanalı"
+                className="min-w-[44px] min-h-[44px] rounded-xl bg-white/[0.08] hover:bg-white/[0.16] flex items-center justify-center transition cursor-pointer"
+              >
+                <ChevronRight className="w-5 h-5" />
+              </button>
 
-            <button
-              type="button"
-              onClick={handleRetry}
-              aria-label="Yayını yenile"
-              className="min-w-[44px] min-h-[44px] rounded-xl bg-white/[0.07] hover:bg-white/[0.15] flex items-center justify-center transition cursor-pointer text-stone-300 hover:text-white"
-            >
-              <RefreshCw className="w-4 h-4" />
-            </button>
-          </div>
-
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={() => setIsMuted((m) => !m)}
-              aria-label={isMuted ? 'Sesi aç' : 'Sessize al'}
-              className="min-w-[44px] min-h-[44px] rounded-xl bg-white/[0.07] hover:bg-white/[0.15] flex items-center justify-center transition cursor-pointer"
-            >
-              {isMuted || volume === 0 ? (
-                <VolumeX className="w-5 h-5" />
-              ) : (
-                <Volume2 className="w-5 h-5" />
-              )}
-            </button>
-
-            <input
-              type="range"
-              min={0}
-              max={100}
-              value={isMuted ? 0 : Math.round(volume * 100)}
-              aria-label="TV ses seviyesi"
-              onChange={(e) => {
-                const next = Number(e.target.value) / 100;
-                setVolume(next);
-                if (next > 0) setIsMuted(false);
-              }}
-              className="hidden sm:block w-24 accent-rose-500 cursor-pointer"
-            />
-
-            <button
-              type="button"
-              onClick={toggleFullscreen}
-              aria-label={isFullscreen ? 'Tam ekrandan çık' : 'Tam ekran'}
-              className="min-w-[44px] min-h-[44px] rounded-xl bg-white/[0.07] hover:bg-white/[0.15] flex items-center justify-center transition cursor-pointer"
-            >
-              {isFullscreen ? (
-                <Minimize2 className="w-5 h-5" />
-              ) : (
-                <Maximize2 className="w-5 h-5" />
-              )}
-            </button>
-          </div>
-        </div>
-
-        {/* Quick Zap Channel Strip */}
-        {quickZapChannels.length > 1 && (
-          <div className="shrink-0 pb-[max(0.25rem,env(safe-area-inset-bottom))]">
-            <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-1">
-              {quickZapChannels.map((ch) => {
-                const active = ch.id === channel.id;
-                return (
-                  <button
-                    key={ch.id}
-                    type="button"
-                    onClick={() => onSelectChannel(ch)}
-                    className={`shrink-0 min-h-[44px] px-3 rounded-xl border flex items-center gap-2.5 text-left transition cursor-pointer ${
-                      active
-                        ? 'bg-rose-600 border-rose-500 text-white'
-                        : 'bg-white/[0.05] border-white/[0.08] text-stone-200 hover:bg-white/[0.12]'
-                    }`}
-                  >
-                    <div className="w-7 h-7 rounded-lg overflow-hidden shrink-0">
-                      <TvLogo channel={ch} className="p-0.5" />
-                    </div>
-                    <span className="text-xs font-semibold whitespace-nowrap max-w-[120px] truncate">
-                      {ch.name}
-                    </span>
-                  </button>
-                );
-              })}
+              <button
+                type="button"
+                onClick={handleRetry}
+                aria-label="Yayını yenile"
+                className="min-w-[44px] min-h-[44px] rounded-xl bg-white/[0.08] hover:bg-white/[0.16] flex items-center justify-center transition cursor-pointer text-stone-300 hover:text-white"
+              >
+                <RefreshCw className="w-4 h-4" />
+              </button>
             </div>
+
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setIsMuted((m) => !m)}
+                  aria-label={isMuted ? 'Sesi aç' : 'Sessize al'}
+                  className="min-w-[46px] min-h-[46px] md:min-w-[50px] md:min-h-[50px] rounded-xl bg-white/[0.08] hover:bg-white/[0.16] flex items-center justify-center transition cursor-pointer"
+                >
+                  {isMuted || volume === 0 ? (
+                    <VolumeX className="w-5 h-5" />
+                  ) : (
+                    <Volume2 className="w-5 h-5" />
+                  )}
+                </button>
+
+                <input
+                  type="range"
+                  min={0}
+                  max={100}
+                  value={isMuted ? 0 : Math.round(volume * 100)}
+                  aria-label="TV ses seviyesi"
+                  onChange={(e) => {
+                    const next = Number(e.target.value) / 100;
+                    setVolume(next);
+                    if (next > 0) setIsMuted(false);
+                  }}
+                  className="hidden sm:block w-24 md:w-28 accent-rose-500 cursor-pointer"
+                />
+
+                <button
+                  type="button"
+                  onClick={toggleFullscreen}
+                  aria-label={isFullscreen || cssLandscape ? 'Tam ekrandan çık' : 'Tam ekran'}
+                  className={`min-h-[46px] md:min-h-[50px] px-3.5 rounded-xl flex items-center justify-center gap-1.5 text-xs font-bold transition cursor-pointer ${
+                    isFullscreen || cssLandscape
+                      ? 'bg-rose-600 text-white'
+                      : 'bg-white/[0.08] hover:bg-white/[0.16] text-white'
+                  }`}
+                >
+                  {isFullscreen || cssLandscape ? (
+                    <Minimize2 className="w-4 h-4" />
+                  ) : (
+                    <Maximize2 className="w-4 h-4" />
+                  )}
+                  <span>{isFullscreen || cssLandscape ? 'Küçült' : 'Tam Ekran'}</span>
+                </button>
+              </div>
           </div>
-        )}
+
+          {/* Quick Zap Channel Strip */}
+          {quickZapChannels.length > 1 && (
+            <div className={isLandscapeTheater ? '' : 'shrink-0 pb-[max(0.25rem,env(safe-area-inset-bottom))]'}>
+              <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-0.5">
+                {quickZapChannels.map((ch) => {
+                  const active = ch.id === channel.id;
+                  return (
+                    <button
+                      key={ch.id}
+                      type="button"
+                      onClick={() => onSelectChannel(ch)}
+                      className={`shrink-0 min-h-[44px] md:min-h-[48px] px-3 rounded-xl border flex items-center gap-2.5 text-left transition cursor-pointer ${
+                        active
+                          ? 'bg-rose-600 border-rose-500 text-white'
+                          : 'bg-black/50 border-white/15 text-stone-200 hover:bg-white/[0.14]'
+                      }`}
+                    >
+                      <div className="w-7 h-7 sm:w-8 sm:h-8 rounded-lg overflow-hidden shrink-0">
+                        <TvLogo channel={ch} className="p-0.5" />
+                      </div>
+                      <span className="text-xs sm:text-[13px] font-semibold whitespace-nowrap max-w-[130px] truncate">
+                        {ch.name}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+        </div>
       </div>
     </div>
   );

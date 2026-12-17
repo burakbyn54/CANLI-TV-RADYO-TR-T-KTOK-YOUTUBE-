@@ -221,6 +221,7 @@ export const YouTubeView: React.FC<YouTubeViewProps> = ({
   const [loading, setLoading] = useState(true);
   const [loadingMoreFeed, setLoadingMoreFeed] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [showAllChannels, setShowAllChannels] = useState(false);
 
   const [activeVideo, setActiveVideo] = useState<YouTubeVideoItem | null>(null);
   const [swipeMode, setSwipeMode] = useState(false);
@@ -254,6 +255,126 @@ export const YouTubeView: React.FC<YouTubeViewProps> = ({
   const channelRequestKeyRef = useRef<string>('');
   const loadingMoreRef = useRef(false);
   const channelSentinelRef = useRef<HTMLDivElement | null>(null);
+  const watchPlayerWrapRef = useRef<HTMLDivElement | null>(null);
+  const [watchCssLandscape, setWatchCssLandscape] = useState(false);
+  const [watchCompactLandscape, setWatchCompactLandscape] = useState(() =>
+    typeof window !== 'undefined'
+      ? window.innerWidth > window.innerHeight && window.innerHeight <= 620
+      : false
+  );
+  const [watchNativeFullscreen, setWatchNativeFullscreen] = useState(false);
+
+  const toggleWatchFullscreen = useCallback(async () => {
+    const doc = document as Document & {
+      webkitFullscreenElement?: Element | null;
+      webkitExitFullscreen?: () => Promise<void> | void;
+    };
+    const orientationApi = screen.orientation as {
+      lock?: (o: 'landscape' | 'portrait' | 'any') => Promise<void>;
+      unlock?: () => void;
+    } | undefined;
+
+    if (watchCssLandscape) {
+      setWatchCssLandscape(false);
+      try {
+        orientationApi?.unlock?.();
+      } catch {
+        // ignore
+      }
+      return;
+    }
+
+    const activeFs = document.fullscreenElement || doc.webkitFullscreenElement;
+    if (activeFs) {
+      await document.exitFullscreen?.().catch(() => {});
+      try {
+        await doc.webkitExitFullscreen?.();
+      } catch {
+        // ignore
+      }
+      try {
+        orientationApi?.unlock?.();
+      } catch {
+        // ignore
+      }
+      setWatchNativeFullscreen(false);
+      return;
+    }
+
+    const el = watchPlayerWrapRef.current as
+      | (HTMLDivElement & { webkitRequestFullscreen?: () => Promise<void> | void })
+      | null;
+    if (!el) return;
+
+    let enteredNative = false;
+    try {
+      if (el.requestFullscreen) {
+        await el.requestFullscreen();
+        enteredNative = true;
+      } else if (el.webkitRequestFullscreen) {
+        await el.webkitRequestFullscreen();
+        enteredNative = true;
+      }
+    } catch {
+      enteredNative = false;
+    }
+
+    if (enteredNative) {
+      setWatchNativeFullscreen(true);
+      if (window.innerWidth <= window.innerHeight) {
+        let lockedNative = false;
+        try {
+          if (orientationApi?.lock) {
+            await orientationApi.lock('landscape');
+            lockedNative = true;
+          }
+        } catch {
+          lockedNative = false;
+        }
+        if (!lockedNative) {
+          await document.exitFullscreen?.().catch(() => {});
+          setWatchNativeFullscreen(false);
+          setWatchCssLandscape(true);
+        }
+      }
+      return;
+    }
+
+    if (window.innerWidth <= window.innerHeight) {
+      setWatchCssLandscape(true);
+    }
+  }, [watchCssLandscape]);
+
+  useEffect(() => {
+    const onResizeOrRotate = () => {
+      const landscape = window.innerWidth > window.innerHeight;
+      setWatchCompactLandscape(landscape && window.innerHeight <= 620);
+      if (landscape) {
+        setWatchCssLandscape(false);
+      }
+    };
+    const onFsChange = () => {
+      const doc = document as Document & { webkitFullscreenElement?: Element | null };
+      setWatchNativeFullscreen(Boolean(document.fullscreenElement || doc.webkitFullscreenElement));
+    };
+    onResizeOrRotate();
+    window.addEventListener('resize', onResizeOrRotate);
+    window.addEventListener('orientationchange', onResizeOrRotate);
+    document.addEventListener('fullscreenchange', onFsChange);
+    document.addEventListener('webkitfullscreenchange', onFsChange);
+    return () => {
+      window.removeEventListener('resize', onResizeOrRotate);
+      window.removeEventListener('orientationchange', onResizeOrRotate);
+      document.removeEventListener('fullscreenchange', onFsChange);
+      document.removeEventListener('webkitfullscreenchange', onFsChange);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!activeVideo) {
+      setWatchCssLandscape(false);
+    }
+  }, [activeVideo]);
 
   useEffect(() => {
     channelDetailsRef.current = channelDetails;
@@ -294,6 +415,7 @@ export const YouTubeView: React.FC<YouTubeViewProps> = ({
     setLoading(true);
     setErrorMsg(null);
     setFeedNextCursor(null);
+    setShowAllChannels(false);
     try {
       const modeParam = shortsOnly ? '&mode=shorts' : '';
       const res = await fetch(`/api/youtube/search?q=${encodeURIComponent(query)}${modeParam}`);
@@ -740,19 +862,24 @@ export const YouTubeView: React.FC<YouTubeViewProps> = ({
       ? [activeVideo, ...swipeBaseList]
       : swipeBaseList;
 
+  const isSearching = Boolean(customQuery);
   const showChannelsInFeed =
-    Boolean(customQuery) && channels.length > 0 && searchFilter !== 'videos';
-  const showVideosInFeed = !customQuery || searchFilter !== 'channels';
+    isSearching &&
+    channels.length > 0 &&
+    searchFilter !== 'videos';
+  const showVideosInFeed = !isSearching || searchFilter !== 'channels';
   const isShortsFeedView =
     (activeCategory === 'shorts' && !customQuery) ||
     (displayedItems.length > 0 && displayedItems.every((v) => v.isShort));
-  const feedShorts = !isShortsFeedView ? displayedItems.filter((v) => v.isShort).slice(0, 6) : [];
+  const feedShorts = !isShortsFeedView ? displayedItems.filter((v) => v.isShort).slice(0, 7) : [];
   const feedRegularVideos = !isShortsFeedView
     ? displayedItems.filter((v) => !v.isShort)
     : [];
+  const visibleChannels =
+    searchFilter === 'channels' || showAllChannels ? channels : channels.slice(0, 8);
 
   return (
-    <div className="max-w-7xl mx-auto space-y-4">
+    <div className="max-w-7xl 2xl:max-w-[1600px] mx-auto space-y-4">
       {/* Authentic YouTube Top Header & Autocomplete Search */}
       <div className="flex flex-col sm:flex-row sm:items-center gap-3">
         <button
@@ -924,8 +1051,21 @@ export const YouTubeView: React.FC<YouTubeViewProps> = ({
 
               <button
                 type="button"
+                onClick={toggleWatchFullscreen}
+                className="min-h-[42px] px-3.5 rounded-xl bg-white dark:bg-[#10131b] border border-stone-200/90 dark:border-white/[0.08] text-xs font-semibold inline-flex items-center gap-2 hover:bg-stone-50 dark:hover:bg-white/[0.06] transition cursor-pointer"
+              >
+                {watchNativeFullscreen || watchCssLandscape ? (
+                  <Minimize2 className="w-4 h-4 text-rose-500" />
+                ) : (
+                  <Maximize2 className="w-4 h-4 text-rose-500" />
+                )}
+                <span>{watchNativeFullscreen || watchCssLandscape ? 'Küçült' : 'Tam Ekran'}</span>
+              </button>
+
+              <button
+                type="button"
                 onClick={() => setTheaterMode((t) => !t)}
-                className="hidden lg:inline-flex min-h-[40px] px-3.5 rounded-xl bg-white dark:bg-[#10131b] border border-stone-200/90 dark:border-white/[0.08] text-xs font-semibold items-center gap-2 hover:bg-stone-50 dark:hover:bg-white/[0.06] transition cursor-pointer"
+                className="hidden lg:inline-flex min-h-[42px] px-3.5 rounded-xl bg-white dark:bg-[#10131b] border border-stone-200/90 dark:border-white/[0.08] text-xs font-semibold items-center gap-2 hover:bg-stone-50 dark:hover:bg-white/[0.06] transition cursor-pointer"
               >
                 {theaterMode ? <Minimize2 className="w-4 h-4" /> : <Maximize2 className="w-4 h-4" />}
                 <span>{theaterMode ? 'Standart görünüm' : 'Sinema modu'}</span>
@@ -940,12 +1080,56 @@ export const YouTubeView: React.FC<YouTubeViewProps> = ({
           >
             <div className={theaterMode ? 'space-y-4' : 'lg:col-span-8 space-y-4'}>
               <div
+                ref={watchPlayerWrapRef}
+                style={
+                  watchCssLandscape
+                    ? {
+                        width: '100dvh',
+                        height: '100vw',
+                        top: '50%',
+                        left: '50%',
+                        transform: 'translate(-50%, -50%) rotate(90deg)',
+                      }
+                    : undefined
+                }
                 className={
-                  activeVideo.isShort && !theaterMode
+                  watchCssLandscape
+                    ? 'fixed z-50 bg-black overflow-hidden'
+                    : watchCompactLandscape || watchNativeFullscreen
+                    ? 'fixed inset-0 z-50 bg-black overflow-hidden'
+                    : activeVideo.isShort && !theaterMode
                     ? 'w-full max-w-[360px] mx-auto aspect-[9/16] rounded-2xl overflow-hidden bg-black ring-1 ring-black/10 dark:ring-white/10 shadow-2xl'
                     : 'w-full aspect-video rounded-2xl overflow-hidden bg-black ring-1 ring-black/10 dark:ring-white/10 shadow-2xl'
                 }
               >
+                {(watchCssLandscape || watchCompactLandscape || watchNativeFullscreen) && (
+                  <div className="absolute top-[max(0.75rem,env(safe-area-inset-top))] right-[max(0.75rem,env(safe-area-inset-right))] z-20 flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={toggleWatchFullscreen}
+                      className="min-h-[42px] px-3 rounded-xl bg-rose-600/90 hover:bg-rose-500 text-white text-xs font-bold inline-flex items-center gap-1.5 backdrop-blur-md cursor-pointer"
+                    >
+                      {watchNativeFullscreen || watchCssLandscape ? (
+                        <Minimize2 className="w-4 h-4" />
+                      ) : (
+                        <Maximize2 className="w-4 h-4" />
+                      )}
+                      <span>{watchNativeFullscreen || watchCssLandscape ? 'Küçült' : 'Tam Ekran'}</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setWatchCssLandscape(false);
+                        setActiveVideo(null);
+                      }}
+                      className="min-h-[42px] px-3 rounded-xl bg-black/75 border border-white/20 text-white text-xs font-bold inline-flex items-center gap-1.5 backdrop-blur-md cursor-pointer"
+                    >
+                      <X className="w-4 h-4" />
+                      <span>Kapat</span>
+                    </button>
+                  </div>
+                )}
                 <iframe
                   key={activeVideo.id}
                   src={`https://www.youtube.com/embed/${encodeURIComponent(activeVideo.id)}?autoplay=1&mute=0&rel=0&playsinline=1`}
@@ -1390,7 +1574,7 @@ export const YouTubeView: React.FC<YouTubeViewProps> = ({
                   </p>
                 </div>
               ) : channelTab === 'shorts' ? (
-                <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-3.5">
+                <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 2xl:grid-cols-7 gap-3.5">
                   {channelDetails.videos.map((video) => {
                     const saved = isSaved(video.id);
                     return (
@@ -1439,7 +1623,7 @@ export const YouTubeView: React.FC<YouTubeViewProps> = ({
                   })}
                 </div>
               ) : (
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-x-4 gap-y-6">
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-x-4 gap-y-6">
                   {channelDetails.videos.map((video) => {
                     const saved = isSaved(video.id);
                     const metaLine = [video.views, video.publishedAt].filter(Boolean).join(' · ');
@@ -1569,15 +1753,17 @@ export const YouTubeView: React.FC<YouTubeViewProps> = ({
       ) : (
         /* BROWSE / SEARCH RESULTS FEED */
         <>
-          {customQuery && (
+          {isSearching && (
             <div className="flex flex-wrap items-center justify-between gap-2 px-0.5">
-              <div className="flex items-center gap-2 text-xs text-stone-500 dark:text-stone-400">
-                <span>
-                  Arama:{' '}
-                  <strong className="text-stone-800 dark:text-stone-200">{customQuery}</strong>
-                </span>
+              <div className="flex flex-wrap items-center gap-2 text-xs text-stone-500 dark:text-stone-400">
+                {customQuery && (
+                  <span>
+                    Arama:{' '}
+                    <strong className="text-stone-800 dark:text-stone-200">{customQuery}</strong>
+                  </span>
+                )}
                 {channels.length > 0 && (
-                  <div className="flex items-center gap-1 ml-1 p-0.5 rounded-lg bg-stone-200/70 dark:bg-white/[0.06]">
+                  <div className="flex items-center gap-1 p-1 rounded-xl bg-stone-200/70 dark:bg-white/[0.06]">
                     {(
                       [
                         ['all', 'Tümü'],
@@ -1589,7 +1775,7 @@ export const YouTubeView: React.FC<YouTubeViewProps> = ({
                         key={id}
                         type="button"
                         onClick={() => setSearchFilter(id)}
-                        className={`px-2.5 py-1 rounded-md text-[11px] font-semibold transition cursor-pointer ${
+                        className={`min-h-[34px] px-3 rounded-lg text-xs font-semibold transition cursor-pointer ${
                           searchFilter === id
                             ? 'bg-white dark:bg-[#10131b] text-stone-900 dark:text-white shadow-xs'
                             : 'text-stone-600 dark:text-stone-300'
@@ -1602,17 +1788,19 @@ export const YouTubeView: React.FC<YouTubeViewProps> = ({
                 )}
               </div>
 
-              <button
-                type="button"
-                onClick={() => {
-                  setCustomQuery(null);
-                  setSearchInput('');
-                  setSearchFilter('all');
-                }}
-                className="text-xs text-rose-600 dark:text-rose-400 font-semibold cursor-pointer hover:underline"
-              >
-                Ana akışa dön
-              </button>
+              {customQuery && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setCustomQuery(null);
+                    setSearchInput('');
+                    setSearchFilter('all');
+                  }}
+                  className="text-xs text-rose-600 dark:text-rose-400 font-semibold cursor-pointer hover:underline"
+                >
+                  Ana akışa dön
+                </button>
+              )}
             </div>
           )}
 
@@ -1648,7 +1836,7 @@ export const YouTubeView: React.FC<YouTubeViewProps> = ({
                 </p>
               </div>
             ) : (
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4 gap-3">
                 {subscribedChannels.map((ch) => (
                   <div
                     key={ch.id}
@@ -1684,8 +1872,8 @@ export const YouTubeView: React.FC<YouTubeViewProps> = ({
               </div>
             )
           ) : loading ? (
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 pt-1">
-              {Array.from({ length: 9 }).map((_, idx) => (
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4 pt-1">
+              {Array.from({ length: 12 }).map((_, idx) => (
                 <div key={idx} className="space-y-2.5 animate-pulse">
                   <div className="aspect-video w-full rounded-2xl bg-stone-200/75 dark:bg-white/[0.06]" />
                   <div className="flex gap-3 px-0.5">
@@ -1715,14 +1903,25 @@ export const YouTubeView: React.FC<YouTubeViewProps> = ({
             </div>
           ) : (
             <div className="space-y-7">
-              {/* MATCHING CHANNELS SECTION (ONLY WHEN SEARCHING) */}
+              {/* ALL DISCOVERED CHANNELS (BROWSE & SEARCH) */}
               {showChannelsInFeed && (
-                <section aria-label="Eşleşen kanallar" className="space-y-3">
-                  <h2 className="text-xs font-bold uppercase tracking-wider text-stone-500 dark:text-stone-400 px-0.5">
-                    Bulunan Kanallar ({channels.length})
-                  </h2>
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                    {channels.map((ch) => {
+                <section aria-label="YouTube kanalları" className="space-y-3">
+                  <div className="flex items-center justify-between gap-2 px-0.5">
+                    <h2 className="text-xs font-bold uppercase tracking-wider text-stone-500 dark:text-stone-400 tabular-nums">
+                      Kanallar ({channels.length})
+                    </h2>
+                    {channels.length > 8 && searchFilter !== 'channels' && (
+                      <button
+                        type="button"
+                        onClick={() => setShowAllChannels((prev) => !prev)}
+                        className="text-xs font-bold text-rose-600 dark:text-rose-400 hover:underline cursor-pointer"
+                      >
+                        {showAllChannels ? 'Daha az göster' : `Tümünü gör (${channels.length})`}
+                      </button>
+                    )}
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-4 gap-3">
+                    {visibleChannels.map((ch) => {
                       const subbed = isSubscribed(ch.id);
                       const meta = [ch.handle, ch.subscribers].filter(Boolean).join(' · ');
                       return (
@@ -1735,10 +1934,10 @@ export const YouTubeView: React.FC<YouTubeViewProps> = ({
                             onClick={() => openChannel(ch.id)}
                             className="flex items-center gap-3.5 flex-1 min-w-0 text-left cursor-pointer"
                           >
-                            <ChannelAvatar name={ch.title} src={ch.avatar} sizeClass="w-14 h-14" />
+                            <ChannelAvatar name={ch.title} src={ch.avatar} sizeClass="w-13 h-13" />
                             <div className="flex-1 min-w-0">
                               <div className="flex items-center gap-1.5">
-                                <span className="text-[15px] font-bold tracking-tight truncate">
+                                <span className="text-[14.5px] font-bold tracking-tight truncate">
                                   {ch.title}
                                 </span>
                                 {ch.verified && (
@@ -1822,7 +2021,7 @@ export const YouTubeView: React.FC<YouTubeViewProps> = ({
                           </button>
                         </div>
 
-                        <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-3.5 sm:gap-4">
+                        <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 2xl:grid-cols-7 gap-3.5 sm:gap-4">
                           {displayedItems.map((video) => {
                             const saved = isSaved(video.id);
                             return (
@@ -1872,7 +2071,7 @@ export const YouTubeView: React.FC<YouTubeViewProps> = ({
                         </div>
                       </div>
                     ) : (
-                      /* MIXED / TÜMÜ FEED: Videos prominently first + compact 6-card Shorts shelf + remaining videos */
+                      /* MIXED / TÜMÜ FEED: Videos prominently first + compact 7-card Shorts shelf + remaining videos */
                       <>
                         {feedRegularVideos.length > 0 && (
                           <div className="space-y-4">
@@ -1890,8 +2089,8 @@ export const YouTubeView: React.FC<YouTubeViewProps> = ({
                               </button>
                             </div>
 
-                            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-x-5 gap-y-7">
-                              {feedRegularVideos.slice(0, 6).map((video) => {
+                            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-x-5 gap-y-7">
+                              {feedRegularVideos.slice(0, 8).map((video) => {
                                 const saved = isSaved(video.id);
                                 const metaLine = [video.channel, video.views, video.publishedAt]
                                   .filter(Boolean)
@@ -1987,7 +2186,7 @@ export const YouTubeView: React.FC<YouTubeViewProps> = ({
                               </button>
                             </div>
 
-                            <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-6 gap-3">
+                            <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 2xl:grid-cols-7 gap-3">
                               {feedShorts.map((video) => {
                                 const saved = isSaved(video.id);
                                 return (
@@ -2038,9 +2237,9 @@ export const YouTubeView: React.FC<YouTubeViewProps> = ({
                           </section>
                         )}
 
-                        {feedRegularVideos.length > 6 && (
-                          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-x-5 gap-y-7">
-                            {feedRegularVideos.slice(6).map((video) => {
+                        {feedRegularVideos.length > 8 && (
+                          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-x-5 gap-y-7">
+                            {feedRegularVideos.slice(8).map((video) => {
                               const saved = isSaved(video.id);
                               const metaLine = [video.channel, video.views, video.publishedAt]
                                 .filter(Boolean)

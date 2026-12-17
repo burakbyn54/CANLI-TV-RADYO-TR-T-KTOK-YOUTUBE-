@@ -87,7 +87,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       <div>
         <h2 className="text-2xl font-extrabold tracking-tight">Ayarlar</h2>
         <p className="text-sm text-stone-500 dark:text-stone-400 mt-1">
-          TV&RADYO TR · Bulut eşitleme, ses, görünüm ve veri yönetimi
+          TV&amp;RADYO TR · YÖNETİCİ BURAK BYN
         </p>
       </div>
 
@@ -389,6 +389,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
       <section className="pb-4">
         <div className="rounded-2xl bg-white dark:bg-[#10131b] border border-stone-200/90 dark:border-white/[0.08] divide-y divide-slate-100 dark:divide-white/5 overflow-hidden text-sm">
+          <div className="flex items-center justify-between px-4 py-3">
+            <span className="text-slate-600 dark:text-slate-300">Yönetim</span>
+            <span className="font-bold text-stone-900 dark:text-white tracking-wide">
+              YÖNETİCİ BURAK BYN
+            </span>
+          </div>
           <div className="flex items-center justify-between px-4 py-3">
             <span className="text-slate-600 dark:text-slate-300">Radyo kaynağı</span>
             <span className="text-stone-500 dark:text-stone-400">Radio Browser</span>

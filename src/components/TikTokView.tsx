@@ -194,6 +194,7 @@ export const TikTokView: React.FC<TikTokViewProps> = ({
   const [loading, setLoading] = useState(true);
   const [loadingMoreFeed, setLoadingMoreFeed] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [showAllAccounts, setShowAllAccounts] = useState(false);
 
   const [activeVideo, setActiveVideo] = useState<TikTokVideoItem | null>(null);
 
@@ -220,6 +221,7 @@ export const TikTokView: React.FC<TikTokViewProps> = ({
   const accountRequestKeyRef = useRef<string>('');
   const loadingMoreRef = useRef(false);
   const accountSentinelRef = useRef<HTMLDivElement | null>(null);
+  const feedSentinelRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     accountDetailsRef.current = accountDetails;
@@ -229,6 +231,7 @@ export const TikTokView: React.FC<TikTokViewProps> = ({
     setLoading(true);
     setErrorMsg(null);
     setFeedNextCursor(null);
+    setShowAllAccounts(false);
     try {
       const params = new URLSearchParams();
       params.set('category', category);
@@ -273,13 +276,24 @@ export const TikTokView: React.FC<TikTokViewProps> = ({
       }
       const data = (await res.json()) as {
         videos?: TikTokVideoItem[];
+        accounts?: TikTokAccountItem[];
         nextCursor?: string | null;
       };
       const incoming = Array.isArray(data.videos) ? data.videos : [];
+      const incomingAccounts = Array.isArray(data.accounts) ? data.accounts : [];
       setVideos((prev) => {
         const seen = new Set(prev.map((v) => v.id));
         return [...prev, ...incoming.filter((v) => !seen.has(v.id))];
       });
+      if (incomingAccounts.length > 0) {
+        setAccounts((prev) => {
+          const seen = new Set(prev.map((a) => a.username.toLowerCase()));
+          return [
+            ...prev,
+            ...incomingAccounts.filter((a) => !seen.has(a.username.toLowerCase())),
+          ];
+        });
+      }
       setFeedNextCursor(data.nextCursor ?? null);
     } catch {
       // ignore transient error
@@ -287,6 +301,47 @@ export const TikTokView: React.FC<TikTokViewProps> = ({
       setLoadingMoreFeed(false);
     }
   }, [feedNextCursor, loadingMoreFeed]);
+
+  // Auto-load more TikTok Shorts as the user scrolls down the main feed
+  useEffect(() => {
+    if (
+      activeVideo ||
+      activeUsername ||
+      loading ||
+      loadingMoreFeed ||
+      !feedNextCursor ||
+      customQuery?.startsWith('http') ||
+      (activeCategory === 'saved' && !customQuery) ||
+      (activeCategory === 'history' && !customQuery) ||
+      (activeCategory === 'subs' && !customQuery)
+    ) {
+      return;
+    }
+
+    const sentinel = feedSentinelRef.current;
+    if (!sentinel) return;
+
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          void loadMoreFeedVideos();
+        }
+      },
+      { rootMargin: '600px' }
+    );
+    observer.observe(sentinel);
+    return () => observer.disconnect();
+  }, [
+    activeVideo,
+    activeUsername,
+    loading,
+    loadingMoreFeed,
+    feedNextCursor,
+    customQuery,
+    activeCategory,
+    videos.length,
+    loadMoreFeedVideos,
+  ]);
 
   // Fetch TikTok account details and videos when activeUsername changes
   useEffect(() => {
@@ -640,12 +695,17 @@ export const TikTokView: React.FC<TikTokViewProps> = ({
     }
   }, [accountDetails, activeUsername, loadMoreAccountVideos, loadMoreFeedVideos]);
 
+  const isSearching = Boolean(customQuery);
   const showAccountsInFeed =
-    Boolean(customQuery) && accounts.length > 0 && searchFilter !== 'videos';
-  const showVideosInFeed = !customQuery || searchFilter !== 'accounts';
+    isSearching &&
+    accounts.length > 0 &&
+    searchFilter !== 'videos';
+  const showVideosInFeed = !isSearching || searchFilter !== 'accounts';
+  const visibleAccounts =
+    searchFilter === 'accounts' || showAllAccounts ? accounts : accounts.slice(0, 8);
 
   return (
-    <div className="max-w-7xl mx-auto space-y-4">
+    <div className="max-w-7xl 2xl:max-w-[1600px] mx-auto space-y-4">
       {/* TikTok Header & Search */}
       <div className="flex flex-col sm:flex-row sm:items-center gap-3">
         <button
@@ -767,7 +827,7 @@ export const TikTokView: React.FC<TikTokViewProps> = ({
                   <div className="h-3.5 w-64 rounded bg-stone-200/60 dark:bg-white/[0.05]" />
                 </div>
               </div>
-              <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-3.5">
+              <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 2xl:grid-cols-7 gap-3.5">
                 {Array.from({ length: 10 }).map((_, idx) => (
                   <div key={idx} className="space-y-2">
                     <div className="aspect-[9/16] w-full rounded-2xl bg-stone-200/75 dark:bg-white/[0.06]" />
@@ -923,7 +983,7 @@ export const TikTokView: React.FC<TikTokViewProps> = ({
                 </div>
               ) : (
                 <>
-                  <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-3.5">
+                  <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 2xl:grid-cols-7 gap-3.5">
                     {sortedAccountVideos.map((video) => {
                       const saved = isSaved(video.id);
                       const dur = formatDuration(video.duration);
@@ -1043,15 +1103,17 @@ export const TikTokView: React.FC<TikTokViewProps> = ({
       ) : (
         /* BROWSE / SEARCH RESULTS FEED */
         <>
-          {customQuery && (
+          {isSearching && (
             <div className="flex flex-wrap items-center justify-between gap-2 px-0.5">
-              <div className="flex items-center gap-2 text-xs text-stone-500 dark:text-stone-400">
-                <span>
-                  Arama:{' '}
-                  <strong className="text-stone-800 dark:text-stone-200">{customQuery}</strong>
-                </span>
+              <div className="flex flex-wrap items-center gap-2 text-xs text-stone-500 dark:text-stone-400">
+                {customQuery && (
+                  <span>
+                    Arama:{' '}
+                    <strong className="text-stone-800 dark:text-stone-200">{customQuery}</strong>
+                  </span>
+                )}
                 {accounts.length > 0 && (
-                  <div className="flex items-center gap-1 ml-1 p-0.5 rounded-lg bg-stone-200/70 dark:bg-white/[0.06]">
+                  <div className="flex items-center gap-1 p-1 rounded-xl bg-stone-200/70 dark:bg-white/[0.06]">
                     {(
                       [
                         ['all', 'Tümü'],
@@ -1063,7 +1125,7 @@ export const TikTokView: React.FC<TikTokViewProps> = ({
                         key={id}
                         type="button"
                         onClick={() => setSearchFilter(id)}
-                        className={`px-2.5 py-1 rounded-md text-[11px] font-semibold transition cursor-pointer ${
+                        className={`min-h-[34px] px-3 rounded-lg text-xs font-semibold transition cursor-pointer ${
                           searchFilter === id
                             ? 'bg-white dark:bg-[#10131b] text-stone-900 dark:text-white shadow-xs'
                             : 'text-stone-600 dark:text-stone-300'
@@ -1076,17 +1138,19 @@ export const TikTokView: React.FC<TikTokViewProps> = ({
                 )}
               </div>
 
-              <button
-                type="button"
-                onClick={() => {
-                  setCustomQuery(null);
-                  setSearchInput('');
-                  setSearchFilter('all');
-                }}
-                className="text-xs text-rose-600 dark:text-rose-400 font-semibold cursor-pointer hover:underline"
-              >
-                Keşfete dön
-              </button>
+              {customQuery && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setCustomQuery(null);
+                    setSearchInput('');
+                    setSearchFilter('all');
+                  }}
+                  className="text-xs text-rose-600 dark:text-rose-400 font-semibold cursor-pointer hover:underline"
+                >
+                  Keşfete dön
+                </button>
+              )}
             </div>
           )}
 
@@ -1122,7 +1186,7 @@ export const TikTokView: React.FC<TikTokViewProps> = ({
                 </p>
               </div>
             ) : (
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-4 gap-3">
                 {followedAccounts.map((acc) => (
                   <div
                     key={acc.username}
@@ -1161,8 +1225,8 @@ export const TikTokView: React.FC<TikTokViewProps> = ({
               </div>
             )
           ) : loading ? (
-            <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-3.5 pt-1">
-              {Array.from({ length: 10 }).map((_, idx) => (
+            <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 2xl:grid-cols-7 gap-3.5 pt-1">
+              {Array.from({ length: 12 }).map((_, idx) => (
                 <div key={idx} className="space-y-2 animate-pulse">
                   <div className="aspect-[9/16] w-full rounded-2xl bg-stone-200/75 dark:bg-white/[0.06]" />
                   <div className="h-3.5 w-4/5 rounded bg-stone-200/75 dark:bg-white/[0.06]" />
@@ -1184,14 +1248,25 @@ export const TikTokView: React.FC<TikTokViewProps> = ({
             </div>
           ) : (
             <div className="space-y-6">
-              {/* MATCHING ACCOUNTS IN SEARCH */}
+              {/* ALL DISCOVERED TIKTOK ACCOUNTS */}
               {showAccountsInFeed && (
-                <section aria-label="Eşleşen TikTok hesapları" className="space-y-3">
-                  <h2 className="text-xs font-bold uppercase tracking-wider text-stone-500 dark:text-stone-400 px-0.5">
-                    Bulunan Hesaplar ({accounts.length})
-                  </h2>
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                    {accounts.map((acc) => {
+                <section aria-label="TikTok hesapları" className="space-y-3">
+                  <div className="flex items-center justify-between gap-2 px-0.5">
+                    <h2 className="text-xs font-bold uppercase tracking-wider text-stone-500 dark:text-stone-400 tabular-nums">
+                      Hesaplar ({accounts.length})
+                    </h2>
+                    {accounts.length > 8 && searchFilter !== 'accounts' && (
+                      <button
+                        type="button"
+                        onClick={() => setShowAllAccounts((prev) => !prev)}
+                        className="text-xs font-bold text-rose-600 dark:text-rose-400 hover:underline cursor-pointer"
+                      >
+                        {showAllAccounts ? 'Daha az göster' : `Tümünü gör (${accounts.length})`}
+                      </button>
+                    )}
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-4 gap-3">
+                    {visibleAccounts.map((acc) => {
                       const following = isFollowing(acc.username);
                       const meta = [
                         `@${acc.username}`,
@@ -1214,11 +1289,11 @@ export const TikTokView: React.FC<TikTokViewProps> = ({
                             <AccountAvatar
                               name={acc.nickname || acc.username}
                               src={acc.avatar}
-                              sizeClass="w-14 h-14"
+                              sizeClass="w-13 h-13"
                             />
                             <div className="flex-1 min-w-0">
                               <div className="flex items-center gap-1.5">
-                                <span className="text-[15px] font-bold tracking-tight truncate">
+                                <span className="text-[14.5px] font-bold tracking-tight truncate">
                                   {acc.nickname}
                                 </span>
                                 {acc.verified && (
@@ -1278,18 +1353,19 @@ export const TikTokView: React.FC<TikTokViewProps> = ({
                   <div className="space-y-4">
                     <div className="flex items-center justify-between gap-2 px-0.5">
                       <span className="text-xs font-bold uppercase tracking-wider text-stone-500 dark:text-stone-400 tabular-nums">
-                        Videolar ({displayedVideos.length})
+                        Videolar ({displayedVideos.length}
+                        {feedNextCursor ? '+' : ''})
                       </span>
                       <button
                         type="button"
                         onClick={() => handlePlay(displayedVideos[0])}
-                        className="min-h-[38px] px-3.5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold inline-flex items-center gap-1.5 shadow-xs transition cursor-pointer whitespace-nowrap"
+                        className="min-h-[40px] px-4 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold inline-flex items-center gap-1.5 shadow-xs transition cursor-pointer whitespace-nowrap"
                       >
                         <GalleryVerticalEnd className="w-3.5 h-3.5" />
                         <span>Kaydırarak İzle</span>
                       </button>
                     </div>
-                    <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-3.5 sm:gap-4">
+                    <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 2xl:grid-cols-7 gap-3.5 sm:gap-4">
                       {displayedVideos.map((video) => {
                         const saved = isSaved(video.id);
                         const dur = formatDuration(video.duration);
@@ -1363,22 +1439,25 @@ export const TikTokView: React.FC<TikTokViewProps> = ({
                     </div>
 
                     {feedNextCursor && !customQuery?.startsWith('http') && (
-                      <div className="flex justify-center pt-1">
-                        <button
-                          type="button"
-                          disabled={loadingMoreFeed}
-                          onClick={() => void loadMoreFeedVideos()}
-                          className="min-h-[44px] px-5 rounded-xl bg-white dark:bg-[#10131b] border border-stone-200/90 dark:border-white/[0.1] hover:border-stone-300 dark:hover:border-white/25 text-xs font-bold inline-flex items-center gap-2 transition cursor-pointer"
-                        >
-                          {loadingMoreFeed ? (
-                            <>
-                              <Loader2 className="w-4 h-4 animate-spin" />
-                              <span>Yükleniyor…</span>
-                            </>
-                          ) : (
-                            <span>Daha fazla video yükle</span>
-                          )}
-                        </button>
+                      <div className="space-y-3 pt-1">
+                        <div ref={feedSentinelRef} className="h-1" aria-hidden="true" />
+                        <div className="flex justify-center">
+                          <button
+                            type="button"
+                            disabled={loadingMoreFeed}
+                            onClick={() => void loadMoreFeedVideos()}
+                            className="min-h-[44px] px-5 rounded-xl bg-white dark:bg-[#10131b] border border-stone-200/90 dark:border-white/[0.1] hover:border-stone-300 dark:hover:border-white/25 text-xs font-bold inline-flex items-center gap-2 transition cursor-pointer"
+                          >
+                            {loadingMoreFeed ? (
+                              <>
+                                <Loader2 className="w-4 h-4 animate-spin" />
+                                <span>Yükleniyor…</span>
+                              </>
+                            ) : (
+                              <span>Daha fazla video yükle</span>
+                            )}
+                          </button>
+                        </div>
                       </div>
                     )}
                   </div>

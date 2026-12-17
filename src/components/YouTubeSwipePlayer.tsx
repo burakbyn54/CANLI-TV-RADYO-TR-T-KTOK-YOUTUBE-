@@ -9,6 +9,7 @@ import {
   Hand,
   Loader2,
   Maximize2,
+  Minimize2,
   Play,
   Plus,
   Share2,
@@ -115,7 +116,9 @@ export const YouTubeSwipePlayer: React.FC<YouTubeSwipePlayerProps> = ({
   const [paused, setPaused] = useState(false);
   const [ytState, setYtState] = useState<number>(-1);
   const [controlsUnlocked, setControlsUnlocked] = useState(false);
+  const [isFullscreen, setIsFullscreen] = useState(false);
   const [expandedTitleId, setExpandedTitleId] = useState<string | null>(null);
+  const dialogRef = useRef<HTMLDivElement | null>(null);
   const scrollerRef = useRef<HTMLDivElement | null>(null);
   const activeIframeRef = useRef<HTMLIFrameElement | null>(null);
   const lastReportedIdRef = useRef<string>('');
@@ -123,6 +126,51 @@ export const YouTubeSwipePlayer: React.FC<YouTubeSwipePlayerProps> = ({
   const userMutedRef = useRef(false);
   const userPausedRef = useRef(false);
   const autoplayWatchdogRef = useRef<number | null>(null);
+
+  const toggleFullscreen = useCallback(async () => {
+    const doc = document as Document & {
+      webkitFullscreenElement?: Element | null;
+      webkitExitFullscreen?: () => Promise<void> | void;
+    };
+    if (document.fullscreenElement || doc.webkitFullscreenElement) {
+      await document.exitFullscreen?.().catch(() => {});
+      try {
+        await doc.webkitExitFullscreen?.();
+      } catch {
+        // ignore
+      }
+      setIsFullscreen(false);
+      return;
+    }
+    const el = dialogRef.current as
+      | (HTMLDivElement & { webkitRequestFullscreen?: () => Promise<void> | void })
+      | null;
+    if (!el) return;
+    try {
+      if (el.requestFullscreen) {
+        await el.requestFullscreen();
+        setIsFullscreen(true);
+      } else if (el.webkitRequestFullscreen) {
+        await el.webkitRequestFullscreen();
+        setIsFullscreen(true);
+      }
+    } catch {
+      // ignore if blocked by iframe/browser
+    }
+  }, []);
+
+  useEffect(() => {
+    const onFsChange = () => {
+      const doc = document as Document & { webkitFullscreenElement?: Element | null };
+      setIsFullscreen(Boolean(document.fullscreenElement || doc.webkitFullscreenElement));
+    };
+    document.addEventListener('fullscreenchange', onFsChange);
+    document.addEventListener('webkitfullscreenchange', onFsChange);
+    return () => {
+      document.removeEventListener('fullscreenchange', onFsChange);
+      document.removeEventListener('webkitfullscreenchange', onFsChange);
+    };
+  }, []);
 
   useEffect(() => {
     ytStateRef.current = ytState;
@@ -345,6 +393,9 @@ export const YouTubeSwipePlayer: React.FC<YouTubeSwipePlayerProps> = ({
       } else if (e.key.toLowerCase() === 'm') {
         e.preventDefault();
         toggleMute();
+      } else if (e.key.toLowerCase() === 'f') {
+        e.preventDefault();
+        void toggleFullscreen();
       } else if (e.key === ' ') {
         e.preventDefault();
         togglePlayPause();
@@ -352,7 +403,7 @@ export const YouTubeSwipePlayer: React.FC<YouTubeSwipePlayerProps> = ({
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [activeIndex, onClose, scrollToIndex, toggleMute, togglePlayPause]);
+  }, [activeIndex, onClose, scrollToIndex, toggleMute, togglePlayPause, toggleFullscreen]);
 
   const syncIndexFromScroll = useCallback(() => {
     const container = scrollerRef.current;
@@ -384,6 +435,7 @@ export const YouTubeSwipePlayer: React.FC<YouTubeSwipePlayerProps> = ({
 
   return (
     <div
+      ref={dialogRef}
       role="dialog"
       aria-modal="true"
       aria-label="YouTube kaydırmalı video akışı"
@@ -442,10 +494,20 @@ export const YouTubeSwipePlayer: React.FC<YouTubeSwipePlayerProps> = ({
               title="Standart izleme sayfasına geç"
               className="min-h-[44px] px-3 rounded-full bg-black/55 hover:bg-black/75 backdrop-blur-md border border-white/15 text-xs font-semibold hidden md:inline-flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap"
             >
-              <Maximize2 className="w-4 h-4" />
+              <SlidersHorizontal className="w-4 h-4" />
               <span>Detaylı İzle</span>
             </button>
           )}
+
+          <button
+            type="button"
+            onClick={toggleFullscreen}
+            aria-label={isFullscreen ? 'Tam ekrandan çık' : 'Tam ekran'}
+            className="min-h-[44px] px-3 rounded-full bg-black/55 hover:bg-black/75 backdrop-blur-md border border-white/15 text-xs font-bold hidden sm:inline-flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap"
+          >
+            {isFullscreen ? <Minimize2 className="w-4 h-4" /> : <Maximize2 className="w-4 h-4" />}
+            <span>{isFullscreen ? 'Küçült' : 'Tam Ekran'}</span>
+          </button>
 
           <button
             type="button"
@@ -464,14 +526,14 @@ export const YouTubeSwipePlayer: React.FC<YouTubeSwipePlayerProps> = ({
         </div>
       </div>
 
-      {/* Desktop Previous / Next Floating Controls */}
-      <div className="hidden sm:flex fixed right-6 top-1/2 -translate-y-1/2 z-30 flex-col gap-2.5">
+      {/* Desktop / Tablet / Smartboard Previous & Next Floating Controls */}
+      <div className="hidden sm:flex fixed right-6 top-1/2 -translate-y-1/2 z-30 flex-col gap-3">
         <button
           type="button"
           disabled={activeIndex <= 0}
           onClick={() => scrollToIndex(activeIndex - 1)}
           aria-label="Önceki video"
-          className="w-12 h-12 rounded-full bg-white/12 hover:bg-white/25 disabled:opacity-30 backdrop-blur-md border border-white/15 flex items-center justify-center transition cursor-pointer disabled:cursor-default"
+          className="w-13 h-13 rounded-full bg-white/12 hover:bg-white/25 disabled:opacity-30 backdrop-blur-md border border-white/15 flex items-center justify-center transition cursor-pointer disabled:cursor-default"
         >
           <ChevronUp className="w-6 h-6" />
         </button>
@@ -480,7 +542,7 @@ export const YouTubeSwipePlayer: React.FC<YouTubeSwipePlayerProps> = ({
           disabled={activeIndex >= videos.length - 1 && !hasMore}
           onClick={() => scrollToIndex(activeIndex + 1)}
           aria-label="Sonraki video"
-          className="w-12 h-12 rounded-full bg-white/12 hover:bg-white/25 disabled:opacity-30 backdrop-blur-md border border-white/15 flex items-center justify-center transition cursor-pointer disabled:cursor-default"
+          className="w-13 h-13 rounded-full bg-white/12 hover:bg-white/25 disabled:opacity-30 backdrop-blur-md border border-white/15 flex items-center justify-center transition cursor-pointer disabled:cursor-default"
         >
           {loadingMore && activeIndex >= videos.length - 1 ? (
             <Loader2 className="w-5 h-5 animate-spin" />
@@ -510,11 +572,22 @@ export const YouTubeSwipePlayer: React.FC<YouTubeSwipePlayerProps> = ({
               aria-label={`YouTube videosu: ${video.title}`}
               className="h-[100dvh] w-full snap-start snap-always relative flex items-center justify-center bg-black overflow-hidden"
             >
+              {/* Subtle ambient thumbnail blur on Tablet / PC / Smartboard */}
+              {isNearby && video.thumbnail && (
+                <img
+                  src={video.thumbnail}
+                  alt=""
+                  aria-hidden="true"
+                  referrerPolicy="no-referrer"
+                  className="hidden sm:block pointer-events-none absolute inset-0 w-full h-full object-cover opacity-20 blur-3xl scale-110"
+                />
+              )}
+
               <div
                 className={
                   video.isShort
-                    ? 'relative w-full h-full sm:max-w-[440px] sm:h-[calc(100dvh-28px)] sm:rounded-2xl overflow-hidden bg-black sm:ring-1 sm:ring-white/15 shadow-2xl'
-                    : 'relative w-full h-full flex items-center justify-center bg-black'
+                    ? 'relative z-10 w-full h-full sm:max-w-[460px] xl:max-w-[520px] 2xl:max-w-[560px] sm:h-[calc(100dvh-28px)] sm:rounded-2xl overflow-hidden bg-black sm:ring-1 sm:ring-white/15 shadow-2xl'
+                    : 'relative z-10 w-full h-full flex items-center justify-center bg-transparent'
                 }
               >
                 {/* Video Stage */}
@@ -522,7 +595,7 @@ export const YouTubeSwipePlayer: React.FC<YouTubeSwipePlayerProps> = ({
                   className={
                     video.isShort
                       ? 'w-full h-full relative bg-black'
-                      : 'w-full max-w-4xl aspect-video sm:rounded-2xl overflow-hidden bg-black sm:ring-1 sm:ring-white/15 shadow-2xl relative'
+                      : 'w-full max-w-4xl 2xl:max-w-6xl aspect-video sm:rounded-2xl overflow-hidden bg-black sm:ring-1 sm:ring-white/15 shadow-2xl relative'
                   }
                 >
                   {isActive ? (

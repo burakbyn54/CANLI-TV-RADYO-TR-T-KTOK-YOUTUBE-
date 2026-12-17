@@ -7,7 +7,10 @@ import {
   ChevronDown,
   ChevronUp,
   ExternalLink,
+  Heart,
   Loader2,
+  Maximize2,
+  Minimize2,
   Music2,
   Play,
   Plus,
@@ -75,6 +78,7 @@ interface SlideMediaProps {
   isNearby: boolean;
   userMuted: boolean;
   forceEmbed: boolean;
+  onDoubleTapSave: () => void;
 }
 
 const TikTokSlideMedia: React.FC<SlideMediaProps> = ({
@@ -83,8 +87,11 @@ const TikTokSlideMedia: React.FC<SlideMediaProps> = ({
   isNearby,
   userMuted,
   forceEmbed,
+  onDoubleTapSave,
 }) => {
   const videoRef = useRef<HTMLVideoElement | null>(null);
+  const tapTimerRef = useRef<number | null>(null);
+  const lastTapRef = useRef<number>(0);
   const [resolvedUrl, setResolvedUrl] = useState(video.playUrl);
   const [resolving, setResolving] = useState(false);
   const [useEmbed, setUseEmbed] = useState(false);
@@ -92,6 +99,7 @@ const TikTokSlideMedia: React.FC<SlideMediaProps> = ({
   const [pausedByTap, setPausedByTap] = useState(false);
   const [buffering, setBuffering] = useState(false);
   const [progress, setProgress] = useState(0);
+  const [heartBurst, setHeartBurst] = useState(false);
   const retriedRef = useRef(false);
 
   useEffect(() => {
@@ -101,8 +109,17 @@ const TikTokSlideMedia: React.FC<SlideMediaProps> = ({
     setPausedByTap(false);
     setBuffering(false);
     setProgress(0);
+    setHeartBurst(false);
     retriedRef.current = false;
   }, [video.id, video.playUrl]);
+
+  useEffect(() => {
+    return () => {
+      if (tapTimerRef.current) {
+        window.clearTimeout(tapTimerRef.current);
+      }
+    };
+  }, []);
 
   useEffect(() => {
     setCoverFailed(false);
@@ -147,8 +164,7 @@ const TikTokSlideMedia: React.FC<SlideMediaProps> = ({
     }
   }, [isActive, useEmbed, forceEmbed, resolvedUrl, attemptPlay]);
 
-  const handleStreamError = useCallback(async () => {
-    if (!isActive) return;
+  const resolveFreshUrl = useCallback(async () => {
     if (retriedRef.current) {
       setUseEmbed(true);
       return;
@@ -173,9 +189,21 @@ const TikTokSlideMedia: React.FC<SlideMediaProps> = ({
     } finally {
       setResolving(false);
     }
-  }, [isActive, video.id, video.author]);
+  }, [video.id, video.author]);
 
-  const handleTogglePlay = () => {
+  // Pre-resolve missing stream URLs while slide is nearby (active or next/prev)
+  useEffect(() => {
+    if (isNearby && !resolvedUrl && !resolving && !useEmbed && !forceEmbed && !retriedRef.current) {
+      void resolveFreshUrl();
+    }
+  }, [isNearby, resolvedUrl, resolving, useEmbed, forceEmbed, resolveFreshUrl]);
+
+  const handleStreamError = useCallback(async () => {
+    if (!isNearby) return;
+    await resolveFreshUrl();
+  }, [isNearby, resolveFreshUrl]);
+
+  const handleTogglePlay = useCallback(() => {
     const el = videoRef.current;
     if (!el || useEmbed || forceEmbed) return;
     if (el.paused) {
@@ -185,7 +213,41 @@ const TikTokSlideMedia: React.FC<SlideMediaProps> = ({
       el.pause();
       setPausedByTap(true);
     }
-  };
+  }, [attemptPlay, forceEmbed, useEmbed]);
+
+  const handleVideoTap = useCallback(() => {
+    const now = Date.now();
+    if (now - lastTapRef.current < 260) {
+      if (tapTimerRef.current) {
+        window.clearTimeout(tapTimerRef.current);
+        tapTimerRef.current = null;
+      }
+      lastTapRef.current = 0;
+      setHeartBurst(true);
+      window.setTimeout(() => setHeartBurst(false), 650);
+      onDoubleTapSave();
+      return;
+    }
+    lastTapRef.current = now;
+    tapTimerRef.current = window.setTimeout(() => {
+      tapTimerRef.current = null;
+      handleTogglePlay();
+    }, 240);
+  }, [handleTogglePlay, onDoubleTapSave]);
+
+  const handleScrub = useCallback((e: React.MouseEvent<HTMLDivElement>) => {
+    e.stopPropagation();
+    const el = videoRef.current;
+    if (!el || !el.duration || !Number.isFinite(el.duration)) return;
+    const rect = e.currentTarget.getBoundingClientRect();
+    const ratio = Math.min(1, Math.max(0, (e.clientX - rect.left) / Math.max(1, rect.width)));
+    try {
+      el.currentTime = ratio * el.duration;
+      setProgress(ratio * 100);
+    } catch {
+      // ignore
+    }
+  }, []);
 
   const renderCoverFallback = () =>
     !coverFailed && video.cover ? (
@@ -222,7 +284,7 @@ const TikTokSlideMedia: React.FC<SlideMediaProps> = ({
 
   return (
     <div className="w-full h-full relative bg-black flex items-center justify-center">
-      {resolving ? (
+      {resolving || !resolvedUrl ? (
         <div className="w-full h-full flex flex-col items-center justify-center gap-2 text-stone-300">
           <Loader2 className="w-7 h-7 animate-spin" />
           <span className="text-xs font-semibold">Video yükleniyor…</span>
@@ -239,7 +301,7 @@ const TikTokSlideMedia: React.FC<SlideMediaProps> = ({
             playsInline
             loop
             muted={!isActive || userMuted}
-            onClick={handleTogglePlay}
+            onClick={handleVideoTap}
             onCanPlay={(e) => {
               setBuffering(false);
               if (isActive && !pausedByTap && e.currentTarget.paused) {
@@ -268,6 +330,14 @@ const TikTokSlideMedia: React.FC<SlideMediaProps> = ({
             </div>
           )}
 
+          {heartBurst && (
+            <div className="pointer-events-none absolute inset-0 flex items-center justify-center z-20">
+              <span className="w-20 h-20 rounded-full bg-black/45 backdrop-blur-sm flex items-center justify-center text-rose-500 animate-ping">
+                <Heart className="w-11 h-11 fill-current" />
+              </span>
+            </div>
+          )}
+
           {isActive && pausedByTap && (
             <button
               type="button"
@@ -283,13 +353,20 @@ const TikTokSlideMedia: React.FC<SlideMediaProps> = ({
 
           {isActive && (
             <div
-              aria-hidden="true"
-              className="pointer-events-none absolute inset-x-0 bottom-0 h-[3px] bg-white/15 z-30"
+              onClick={handleScrub}
+              role="progressbar"
+              aria-valuenow={Math.round(progress)}
+              aria-valuemin={0}
+              aria-valuemax={100}
+              aria-label="Video ilerleme çubuğu"
+              className="absolute inset-x-0 bottom-0 h-3 flex items-end z-30 cursor-pointer group/bar"
             >
-              <div
-                className="h-full bg-rose-500 transition-[width] duration-150 ease-linear"
-                style={{ width: `${Math.min(100, Math.max(0, progress))}%` }}
-              />
+              <div className="w-full h-[3px] group-hover/bar:h-[5px] bg-white/20 transition-all">
+                <div
+                  className="h-full bg-rose-500 transition-[width] duration-150 ease-linear"
+                  style={{ width: `${Math.min(100, Math.max(0, progress))}%` }}
+                />
+              </div>
             </div>
           )}
         </>
@@ -321,9 +398,56 @@ export const TikTokSwipePlayer: React.FC<TikTokSwipePlayerProps> = ({
   const [activeIndex, setActiveIndex] = useState(initialIndex);
   const [userMuted, setUserMuted] = useState(false);
   const [forceEmbed, setForceEmbed] = useState(false);
+  const [isFullscreen, setIsFullscreen] = useState(false);
   const [expandedCaptionId, setExpandedCaptionId] = useState<string | null>(null);
+  const dialogRef = useRef<HTMLDivElement | null>(null);
   const scrollerRef = useRef<HTMLDivElement | null>(null);
   const lastReportedIdRef = useRef<string>('');
+
+  const toggleFullscreen = useCallback(async () => {
+    const doc = document as Document & {
+      webkitFullscreenElement?: Element | null;
+      webkitExitFullscreen?: () => Promise<void> | void;
+    };
+    if (document.fullscreenElement || doc.webkitFullscreenElement) {
+      await document.exitFullscreen?.().catch(() => {});
+      try {
+        await doc.webkitExitFullscreen?.();
+      } catch {
+        // ignore
+      }
+      setIsFullscreen(false);
+      return;
+    }
+    const el = dialogRef.current as
+      | (HTMLDivElement & { webkitRequestFullscreen?: () => Promise<void> | void })
+      | null;
+    if (!el) return;
+    try {
+      if (el.requestFullscreen) {
+        await el.requestFullscreen();
+        setIsFullscreen(true);
+      } else if (el.webkitRequestFullscreen) {
+        await el.webkitRequestFullscreen();
+        setIsFullscreen(true);
+      }
+    } catch {
+      // ignore if blocked by iframe/browser
+    }
+  }, []);
+
+  useEffect(() => {
+    const onFsChange = () => {
+      const doc = document as Document & { webkitFullscreenElement?: Element | null };
+      setIsFullscreen(Boolean(document.fullscreenElement || doc.webkitFullscreenElement));
+    };
+    document.addEventListener('fullscreenchange', onFsChange);
+    document.addEventListener('webkitfullscreenchange', onFsChange);
+    return () => {
+      document.removeEventListener('fullscreenchange', onFsChange);
+      document.removeEventListener('webkitfullscreenchange', onFsChange);
+    };
+  }, []);
 
   // Lock background page scroll while full-screen swipe feed is open
   useEffect(() => {
@@ -352,7 +476,7 @@ export const TikTokSwipePlayer: React.FC<TikTokSwipePlayerProps> = ({
         });
       }
     });
-    // Only run on initial open / startVideoId change
+    // Only on initial open / startVideoId change
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [startVideoId]);
 
@@ -390,7 +514,7 @@ export const TikTokSwipePlayer: React.FC<TikTokSwipePlayerProps> = ({
     [videos.length]
   );
 
-  // Keyboard navigation (Up/Down/Escape/M)
+  // Keyboard navigation (Up/Down/Escape/M/F)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
@@ -405,11 +529,14 @@ export const TikTokSwipePlayer: React.FC<TikTokSwipePlayerProps> = ({
       } else if (e.key.toLowerCase() === 'm') {
         e.preventDefault();
         handleToggleMute();
+      } else if (e.key.toLowerCase() === 'f') {
+        e.preventDefault();
+        void toggleFullscreen();
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [activeIndex, onClose, scrollToIndex, handleToggleMute]);
+  }, [activeIndex, onClose, scrollToIndex, handleToggleMute, toggleFullscreen]);
 
   const syncIndexFromScroll = useCallback(() => {
     const container = scrollerRef.current;
@@ -431,6 +558,7 @@ export const TikTokSwipePlayer: React.FC<TikTokSwipePlayerProps> = ({
 
   return (
     <div
+      ref={dialogRef}
       role="dialog"
       aria-modal="true"
       aria-label="TikTok kaydırmalı video akışı"
@@ -465,6 +593,16 @@ export const TikTokSwipePlayer: React.FC<TikTokSwipePlayerProps> = ({
 
           <button
             type="button"
+            onClick={toggleFullscreen}
+            aria-label={isFullscreen ? 'Tam ekrandan çık' : 'Tam ekran'}
+            className="min-h-[44px] px-3.5 rounded-full bg-black/55 hover:bg-black/75 backdrop-blur-md border border-white/15 text-xs font-bold hidden sm:inline-flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap"
+          >
+            {isFullscreen ? <Minimize2 className="w-4 h-4" /> : <Maximize2 className="w-4 h-4" />}
+            <span>{isFullscreen ? 'Küçült' : 'Tam Ekran'}</span>
+          </button>
+
+          <button
+            type="button"
             onClick={handleToggleMute}
             aria-label={userMuted ? 'Sesi aç' : 'Sesi kapat'}
             aria-pressed={userMuted}
@@ -480,14 +618,14 @@ export const TikTokSwipePlayer: React.FC<TikTokSwipePlayerProps> = ({
         </div>
       </div>
 
-      {/* Desktop Previous / Next Floating Controls */}
-      <div className="hidden sm:flex fixed right-6 top-1/2 -translate-y-1/2 z-30 flex-col gap-2.5">
+      {/* Desktop / Tablet / Smartboard Previous & Next Floating Controls */}
+      <div className="hidden sm:flex fixed right-6 top-1/2 -translate-y-1/2 z-30 flex-col gap-3">
         <button
           type="button"
           disabled={activeIndex <= 0}
           onClick={() => scrollToIndex(activeIndex - 1)}
           aria-label="Önceki video"
-          className="w-12 h-12 rounded-full bg-white/12 hover:bg-white/25 disabled:opacity-30 backdrop-blur-md border border-white/15 flex items-center justify-center transition cursor-pointer disabled:cursor-default"
+          className="w-13 h-13 rounded-full bg-white/12 hover:bg-white/25 disabled:opacity-30 backdrop-blur-md border border-white/15 flex items-center justify-center transition cursor-pointer disabled:cursor-default"
         >
           <ChevronUp className="w-6 h-6" />
         </button>
@@ -496,7 +634,7 @@ export const TikTokSwipePlayer: React.FC<TikTokSwipePlayerProps> = ({
           disabled={activeIndex >= videos.length - 1 && !hasMore}
           onClick={() => scrollToIndex(activeIndex + 1)}
           aria-label="Sonraki video"
-          className="w-12 h-12 rounded-full bg-white/12 hover:bg-white/25 disabled:opacity-30 backdrop-blur-md border border-white/15 flex items-center justify-center transition cursor-pointer disabled:cursor-default"
+          className="w-13 h-13 rounded-full bg-white/12 hover:bg-white/25 disabled:opacity-30 backdrop-blur-md border border-white/15 flex items-center justify-center transition cursor-pointer disabled:cursor-default"
         >
           {loadingMore && activeIndex >= videos.length - 1 ? (
             <Loader2 className="w-5 h-5 animate-spin" />
@@ -532,13 +670,27 @@ export const TikTokSwipePlayer: React.FC<TikTokSwipePlayerProps> = ({
               aria-label={`TikTok videosu: ${video.title}`}
               className="h-[100dvh] w-full snap-start snap-always relative flex items-center justify-center bg-black overflow-hidden"
             >
-              <div className="relative w-full h-full sm:max-w-[440px] sm:h-[calc(100dvh-28px)] sm:rounded-2xl overflow-hidden bg-black sm:ring-1 sm:ring-white/15 shadow-2xl">
+              {/* Subtle ambient cover blur behind stage on Tablet / PC / Smartboard */}
+              {isNearby && video.cover && (
+                <img
+                  src={video.cover}
+                  alt=""
+                  aria-hidden="true"
+                  referrerPolicy="no-referrer"
+                  className="hidden sm:block pointer-events-none absolute inset-0 w-full h-full object-cover opacity-25 blur-3xl scale-110"
+                />
+              )}
+
+              <div className="relative z-10 w-full h-full sm:max-w-[460px] xl:max-w-[520px] 2xl:max-w-[560px] sm:h-[calc(100dvh-28px)] sm:rounded-2xl overflow-hidden bg-black sm:ring-1 sm:ring-white/15 shadow-2xl">
                 <TikTokSlideMedia
                   video={video}
                   isActive={isActive}
                   isNearby={isNearby}
                   userMuted={userMuted}
                   forceEmbed={isActive && forceEmbed}
+                  onDoubleTapSave={() => {
+                    if (!saved) onToggleSave(video);
+                  }}
                 />
 
                 {/* Bottom Contrast Scrim */}

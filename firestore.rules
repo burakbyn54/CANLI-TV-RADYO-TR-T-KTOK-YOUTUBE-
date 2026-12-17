@@ -58,10 +58,10 @@ service cloud.firestore {
 
     function isValidUserPreferences(data, userId) {
       return data.keys().hasAll([
-          'ownerId', 'favorites', 'recents', 'themeMode', 'eqPreset', 'volume', 'muted', 'alarm', 'updatedAt'
+          'ownerId', 'favorites', 'recents', 'themeMode', 'volume', 'muted', 'alarm', 'updatedAt'
         ]) &&
         data.keys().hasOnly([
-          'ownerId', 'favorites', 'recents', 'themeMode', 'eqPreset', 'volume', 'muted', 'alarm', 'updatedAt'
+          'ownerId', 'favorites', 'recents', 'themeMode', 'volume', 'muted', 'alarm', 'updatedAt'
         ]) &&
         data.ownerId is string && isValidId(data.ownerId) && data.ownerId == userId && data.ownerId == request.auth.uid &&
         data.favorites is list && data.favorites.size() <= 300 &&
@@ -69,7 +69,6 @@ service cloud.firestore {
         data.recents is list && data.recents.size() <= 20 &&
         (data.recents.size() == 0 || (data.recents[0] is string && data.recents[0].size() <= 128)) &&
         data.themeMode is string && data.themeMode.size() <= 16 && data.themeMode in ['auto', 'light', 'dark'] &&
-        data.eqPreset is string && data.eqPreset.size() <= 16 && data.eqPreset in ['normal', 'bass', 'vocal', 'night'] &&
         data.volume is number && data.volume >= 0 && data.volume <= 1 &&
         data.muted is bool &&
         isValidAlarm(data.alarm) &&
@@ -128,7 +127,7 @@ service cloud.firestore {
           incoming().updatedAt == request.time &&
           hasValidParentUser(userId) &&
           incoming().diff(existing()).affectedKeys().hasOnly([
-            'favorites', 'recents', 'themeMode', 'eqPreset', 'volume', 'muted', 'alarm', 'updatedAt'
+            'favorites', 'recents', 'themeMode', 'volume', 'muted', 'alarm', 'updatedAt'
           ]);
         allow delete: if isVerified() &&
           isValidId(userId) &&

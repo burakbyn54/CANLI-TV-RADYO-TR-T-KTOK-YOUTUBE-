@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import Hls from 'hls.js';
 import {
   AlarmClock,
   ArrowDown,
@@ -61,6 +62,7 @@ import {
   GENRES,
   getLogoSources,
   getPlayableUrl,
+  isHlsStreamUrl,
   normalizeStations,
   normalizeTvChannels,
   parseTvM3uFallback,
@@ -496,7 +498,7 @@ export default function App() {
         const found = stations.find((s) => s.stationuuid === lastUuid);
         if (found) {
           setCurrentUuid(found.stationuuid);
-          if (audioRef.current) {
+          if (audioRef.current && !isHlsStreamUrl(found.url_resolved)) {
             audioRef.current.src = getPlayableUrl(found.url_resolved);
           }
         }
@@ -769,11 +771,90 @@ export default function App() {
   // Refs for reconnect & MediaSession
   const currentStationRef = useRef<RadioStation | null>(null);
   currentStationRef.current = currentStation;
+  const radioHlsRef = useRef<Hls | null>(null);
+  const radioProxyAttemptedRef = useRef(false);
+  const radioPausedManuallyRef = useRef(false);
+  const reconnectTriggerRef = useRef<() => void>(() => {});
   const retriesRef = useRef(0);
   const reconnectingRef = useRef(false);
   const bufferingRef = useRef(false);
   const reconnectTimerRef = useRef<number | null>(null);
   const activeUrlRef = useRef<string>('');
+
+  const destroyRadioHls = useCallback(() => {
+    if (radioHlsRef.current) {
+      radioHlsRef.current.destroy();
+      radioHlsRef.current = null;
+      activeUrlRef.current = '';
+      const audio = audioRef.current;
+      if (audio && audio.src.startsWith('blob:')) {
+        audio.removeAttribute('src');
+        audio.load();
+      }
+    }
+  }, []);
+
+  const loadAudioSource = useCallback(
+    (audio: HTMLAudioElement, rawUrl: string, forceProxy = false): boolean => {
+      destroyRadioHls();
+      const targetPlayable = getPlayableUrl(rawUrl, forceProxy);
+      activeUrlRef.current = targetPlayable;
+
+      if (isHlsStreamUrl(rawUrl) && Hls.isSupported()) {
+        const hls = new Hls({
+          enableWorker: true,
+          lowLatencyMode: true,
+          manifestLoadingTimeOut: 9000,
+          levelLoadingTimeOut: 9000,
+          fragLoadingTimeOut: 12000,
+        });
+        radioHlsRef.current = hls;
+
+        let mediaRecoverAttempts = 0;
+        let retriedWithProxy = forceProxy || /^http:\/\//i.test(rawUrl);
+
+        hls.on(Hls.Events.MEDIA_ATTACHED, () => {
+          if (radioHlsRef.current === hls) {
+            hls.loadSource(targetPlayable);
+          }
+        });
+        hls.on(Hls.Events.MANIFEST_PARSED, () => {
+          if (radioHlsRef.current === hls && !radioPausedManuallyRef.current) {
+            audio.play().catch(() => {});
+          }
+        });
+        hls.on(Hls.Events.ERROR, (_evt, data) => {
+          if (radioHlsRef.current !== hls || !data.fatal) return;
+          if (data.type === Hls.ErrorTypes.MEDIA_ERROR && mediaRecoverAttempts < 1) {
+            mediaRecoverAttempts += 1;
+            hls.recoverMediaError();
+            return;
+          }
+          if (!retriedWithProxy) {
+            retriedWithProxy = true;
+            radioProxyAttemptedRef.current = true;
+            const proxiedHls = getPlayableUrl(rawUrl, true);
+            activeUrlRef.current = proxiedHls;
+            hls.loadSource(proxiedHls);
+            hls.startLoad();
+            return;
+          }
+          hls.destroy();
+          if (radioHlsRef.current === hls) radioHlsRef.current = null;
+          if (!radioPausedManuallyRef.current) {
+            reconnectTriggerRef.current();
+          }
+        });
+
+        hls.attachMedia(audio);
+        return true;
+      }
+
+      audio.src = targetPlayable;
+      return false;
+    },
+    [destroyRadioHls]
+  );
 
   const updateMediaSession = useCallback(
     (station: RadioStation, song?: string) => {
@@ -815,20 +896,36 @@ export default function App() {
 
       if (currentStationRef.current?.stationuuid === station.stationuuid) {
         if (audio.paused) {
+          radioPausedManuallyRef.current = false;
           bufferingRef.current = true;
           setIsBuffering(true);
           setPlayerStatusLabel('Bağlanıyor…');
-          audio.play().catch(() => {
-            bufferingRef.current = false;
-            setIsBuffering(false);
-            showToast('Yayın başlatılamadı');
-          });
+          let startedHls = false;
+          const needsReload =
+            !activeUrlRef.current ||
+            !audio.src ||
+            audio.readyState === 0 ||
+            Boolean(audio.error) ||
+            (isHlsStreamUrl(station.url_resolved) && !radioHlsRef.current);
+          if (needsReload) {
+            startedHls = loadAudioSource(audio, station.url_resolved, radioProxyAttemptedRef.current);
+          }
+          if (!startedHls) {
+            audio.play().catch(() => {
+              if (!radioPausedManuallyRef.current) {
+                reconnectTriggerRef.current();
+              }
+            });
+          }
         } else {
+          radioPausedManuallyRef.current = true;
           audio.pause();
         }
         return;
       }
 
+      radioPausedManuallyRef.current = false;
+      radioProxyAttemptedRef.current = false;
       retriesRef.current = 0;
       reconnectingRef.current = false;
       bufferingRef.current = true;
@@ -837,14 +934,14 @@ export default function App() {
       setPlayerStatusLabel('Bağlanıyor…');
       setCurrentUuid(station.stationuuid);
 
-      const playable = getPlayableUrl(station.url_resolved);
-      activeUrlRef.current = playable;
-      audio.src = playable;
-      audio.play().catch(() => {
-        bufferingRef.current = false;
-        setIsBuffering(false);
-        showToast('Bu yayın açılamadı, başka istasyon dene');
-      });
+      const usingHls = loadAudioSource(audio, station.url_resolved, false);
+      if (!usingHls) {
+        audio.play().catch(() => {
+          if (!radioPausedManuallyRef.current) {
+            reconnectTriggerRef.current();
+          }
+        });
+      }
 
       setRecents((prev) => {
         const next = [station.stationuuid, ...prev.filter((id) => id !== station.stationuuid)].slice(
@@ -861,7 +958,7 @@ export default function App() {
       }
       updateMediaSession(station, nowPlayingSongs[station.stationuuid]);
     },
-    [nowPlayingSongs, showToast, updateMediaSession]
+    [loadAudioSource, nowPlayingSongs, updateMediaSession]
   );
 
   const openTvChannel = useCallback((channel: TvChannel) => {
@@ -870,6 +967,8 @@ export default function App() {
       window.clearTimeout(reconnectTimerRef.current);
       reconnectTimerRef.current = null;
     }
+    radioPausedManuallyRef.current = true;
+    destroyRadioHls();
     if (audio && !audio.paused) {
       reconnectingRef.current = false;
       bufferingRef.current = false;
@@ -887,7 +986,7 @@ export default function App() {
       writeJsonStorage('radyo_recents', next);
       return next;
     });
-  }, []);
+  }, [destroyRadioHls]);
 
   const pauseRadioAndTvForYouTube = useCallback(() => {
     const audio = audioRef.current;
@@ -895,6 +994,8 @@ export default function App() {
       window.clearTimeout(reconnectTimerRef.current);
       reconnectTimerRef.current = null;
     }
+    radioPausedManuallyRef.current = true;
+    destroyRadioHls();
     if (audio && !audio.paused) {
       reconnectingRef.current = false;
       bufferingRef.current = false;
@@ -903,7 +1004,7 @@ export default function App() {
       audio.pause();
     }
     setCurrentTvChannel(null);
-  }, []);
+  }, [destroyRadioHls]);
 
   const stepTvChannel = useCallback(
     (dir: -1 | 1) => {
@@ -925,25 +1026,41 @@ export default function App() {
       reconnectTimerRef.current = null;
     }
     if (audio.paused) {
-      if (!audio.src) {
-        audio.src = getPlayableUrl(currentStationRef.current.url_resolved);
+      radioPausedManuallyRef.current = false;
+      let startedHls = false;
+      const st = currentStationRef.current;
+      const needsReload =
+        !activeUrlRef.current ||
+        !audio.src ||
+        audio.readyState === 0 ||
+        Boolean(audio.error) ||
+        (isHlsStreamUrl(st.url_resolved) && !radioHlsRef.current);
+      if (needsReload) {
+        startedHls = loadAudioSource(
+          audio,
+          st.url_resolved,
+          radioProxyAttemptedRef.current
+        );
       }
       bufferingRef.current = true;
       setIsBuffering(true);
       setPlayerStatusLabel('Bağlanıyor…');
-      audio.play().catch(() => {
-        bufferingRef.current = false;
-        setIsBuffering(false);
-        showToast('Yayın başlatılamadı');
-      });
+      if (!startedHls) {
+        audio.play().catch(() => {
+          if (!radioPausedManuallyRef.current) {
+            reconnectTriggerRef.current();
+          }
+        });
+      }
     } else {
+      radioPausedManuallyRef.current = true;
       reconnectingRef.current = false;
       bufferingRef.current = false;
       setIsReconnecting(false);
       setIsBuffering(false);
       audio.pause();
     }
-  }, [showToast]);
+  }, [loadAudioSource]);
 
   const stepStation = useCallback(
     (dir: -1 | 1) => {
@@ -979,14 +1096,37 @@ export default function App() {
         // ignore unsupported action
       }
     };
-    set('play', () => audioRef.current?.play().catch(() => {}));
-    set('pause', () => audioRef.current?.pause());
-    set('stop', () => audioRef.current?.pause());
+    set('play', () => {
+      const audio = audioRef.current;
+      const st = currentStationRef.current;
+      if (!audio || !st) return;
+      radioPausedManuallyRef.current = false;
+      const needsReload =
+        !activeUrlRef.current ||
+        !audio.src ||
+        audio.readyState === 0 ||
+        Boolean(audio.error) ||
+        (isHlsStreamUrl(st.url_resolved) && !radioHlsRef.current);
+      if (needsReload) {
+        const startedHls = loadAudioSource(audio, st.url_resolved, radioProxyAttemptedRef.current);
+        if (!startedHls) audio.play().catch(() => {});
+      } else {
+        audio.play().catch(() => {});
+      }
+    });
+    set('pause', () => {
+      radioPausedManuallyRef.current = true;
+      audioRef.current?.pause();
+    });
+    set('stop', () => {
+      radioPausedManuallyRef.current = true;
+      audioRef.current?.pause();
+    });
     set('previoustrack', () => stepStation(-1));
     set('nexttrack', () => stepStation(1));
     set('seekbackward', () => stepStation(-1));
     set('seekforward', () => stepStation(1));
-  }, [stepStation]);
+  }, [stepStation, loadAudioSource]);
 
   // Audio event listeners & fast auto-reconnect
   useEffect(() => {
@@ -998,12 +1138,14 @@ export default function App() {
 
     const reconnect = () => {
       const st = currentStationRef.current;
-      if (!st || reconnectingRef.current || audio.paused) return;
+      if (!st || reconnectingRef.current || radioPausedManuallyRef.current) return;
       if (retriesRef.current >= 6) {
         retriesRef.current = 0;
         stillSeconds = 0;
         reconnectingRef.current = false;
         bufferingRef.current = false;
+        radioPausedManuallyRef.current = true;
+        destroyRadioHls();
         audio.pause();
         setIsReconnecting(false);
         setIsBuffering(false);
@@ -1020,44 +1162,72 @@ export default function App() {
       setPlayerStatusLabel('Yeniden bağlanıyor…');
 
       let targetUrl = st.url_resolved;
-      if (retriesRef.current >= 2 && st._alts && st._alts.length > 0) {
+      let useProxy = radioProxyAttemptedRef.current;
+
+      // On first error for a direct HTTPS URL, try backend proxy before switching alts
+      if (
+        retriesRef.current === 1 &&
+        !useProxy &&
+        /^https:\/\//i.test(targetUrl)
+      ) {
+        useProxy = true;
+        radioProxyAttemptedRef.current = true;
+      } else if (st._alts && st._alts.length > 0) {
         const alt = st._alts.shift()!;
         st._alts.push(st.url_resolved);
         st.url_resolved = alt;
         targetUrl = alt;
+        useProxy = false;
+        radioProxyAttemptedRef.current = false;
         retriesRef.current = 1;
+      } else if (!useProxy && /^https:\/\//i.test(targetUrl)) {
+        useProxy = true;
+        radioProxyAttemptedRef.current = true;
       }
-
-      let playable = getPlayableUrl(targetUrl);
-      if (playable.startsWith('/api/stream?')) {
-        playable += `&_r=${Date.now()}`;
-      }
-      activeUrlRef.current = playable;
 
       const delayMs = retriesRef.current === 1 ? 250 : Math.min(2500, retriesRef.current * 550);
       if (reconnectTimerRef.current) window.clearTimeout(reconnectTimerRef.current);
       reconnectTimerRef.current = window.setTimeout(() => {
         reconnectTimerRef.current = null;
-        if (currentStationRef.current?.stationuuid !== st.stationuuid || audio.paused) {
+        if (
+          currentStationRef.current?.stationuuid !== st.stationuuid ||
+          radioPausedManuallyRef.current
+        ) {
           reconnectingRef.current = false;
           return;
         }
-        audio.src = playable;
-        audio
-          .play()
-          .then(() => {
-            reconnectingRef.current = false;
-            stillSeconds = 0;
-            lastTime = -1;
-          })
-          .catch(() => {
-            reconnectingRef.current = false;
-            if (!audio.paused && currentStationRef.current?.stationuuid === st.stationuuid) {
-              reconnect();
-            }
-          });
+        const usingHls = loadAudioSource(audio, targetUrl, useProxy);
+        if (!usingHls && activeUrlRef.current.startsWith('/api/stream?')) {
+          const busted = `${activeUrlRef.current}&_r=${Date.now()}`;
+          activeUrlRef.current = busted;
+          audio.src = busted;
+        }
+        if (!usingHls) {
+          audio
+            .play()
+            .then(() => {
+              reconnectingRef.current = false;
+              stillSeconds = 0;
+              lastTime = -1;
+            })
+            .catch(() => {
+              reconnectingRef.current = false;
+              if (
+                !radioPausedManuallyRef.current &&
+                currentStationRef.current?.stationuuid === st.stationuuid
+              ) {
+                reconnect();
+              }
+            });
+        } else {
+          reconnectingRef.current = false;
+          stillSeconds = 0;
+          lastTime = -1;
+        }
       }, delayMs);
     };
+
+    reconnectTriggerRef.current = reconnect;
 
     const markPlayingFlow = () => {
       reconnectingRef.current = false;
@@ -1139,7 +1309,7 @@ export default function App() {
           setIsBuffering(true);
           setPlayerStatusLabel('Tamponlanıyor…');
         }
-        if (stillSeconds >= 4) {
+        if (stillSeconds >= 8) {
           reconnect();
         }
       } else {
@@ -1169,6 +1339,7 @@ export default function App() {
     window.addEventListener('online', onOnline);
 
     return () => {
+      destroyRadioHls();
       if (reconnectTimerRef.current) {
         window.clearTimeout(reconnectTimerRef.current);
         reconnectTimerRef.current = null;
@@ -1185,7 +1356,7 @@ export default function App() {
       document.removeEventListener('visibilitychange', onVisibility);
       window.removeEventListener('online', onOnline);
     };
-  }, [showToast]);
+  }, [destroyRadioHls, loadAudioSource, showToast]);
 
   // Live ICY metadata polling via backend /api/icy & song history tracking
   useEffect(() => {
@@ -1912,7 +2083,7 @@ export default function App() {
               onClearInitialVideo={() => setPendingTikTokVideo(null)}
             />
           ) : activeTab === 'tv' ? (
-            <div className="max-w-6xl mx-auto space-y-4">
+            <div className="max-w-7xl 2xl:max-w-[1600px] mx-auto space-y-4">
               {/* TV Search Bar */}
               <div className="flex flex-col md:flex-row md:items-center gap-2.5">
                 <div className="relative flex-1">
@@ -1964,8 +2135,8 @@ export default function App() {
 
               {/* TV Channel List / Loading / Error / Empty */}
               {tvLoading ? (
-                <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3 pt-1">
-                  {Array.from({ length: 9 }).map((_, idx) => (
+                <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4 gap-3 pt-1">
+                  {Array.from({ length: 12 }).map((_, idx) => (
                     <div
                       key={idx}
                       className="h-[80px] rounded-2xl bg-stone-200/75 dark:bg-white/[0.05] animate-pulse"
@@ -1991,7 +2162,7 @@ export default function App() {
                   </p>
                 </div>
               ) : (
-                <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-2.5">
+                <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4 gap-2.5">
                   {filteredTvChannels.map((channel) => {
                     const isActive = currentTvChannel?.id === channel.id;
                     const isFav = favoritesSet.has(`tv:${channel.id}`);
@@ -2061,7 +2232,7 @@ export default function App() {
               )}
             </div>
           ) : (
-            <div className="max-w-6xl mx-auto space-y-4">
+            <div className="max-w-7xl 2xl:max-w-[1600px] mx-auto space-y-4">
               {/* Search & Filter Toolbar */}
               <div className="flex flex-col md:flex-row md:items-center gap-2.5">
                 <div className="relative flex-1">
@@ -2251,8 +2422,8 @@ export default function App() {
 
               {/* Station List / Loading / Error / Empty */}
               {loading ? (
-                <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3 pt-1">
-                  {Array.from({ length: 9 }).map((_, idx) => (
+                <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4 gap-3 pt-1">
+                  {Array.from({ length: 12 }).map((_, idx) => (
                     <div
                       key={idx}
                       className="h-[80px] rounded-2xl bg-stone-200/75 dark:bg-white/[0.05] animate-pulse"
@@ -2286,7 +2457,7 @@ export default function App() {
                       </p>
                     </div>
                   ) : (
-                    <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-2.5">
+                    <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4 gap-2.5">
                       {tiktokCollectionItems.map((video) => (
                         <div
                           key={video.id}
@@ -2355,7 +2526,7 @@ export default function App() {
                       </p>
                     </div>
                   ) : (
-                    <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-2.5">
+                    <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4 gap-2.5">
                       {youtubeCollectionItems.map((video) => (
                         <div
                           key={video.id}
@@ -2428,7 +2599,7 @@ export default function App() {
                       </p>
                     </div>
                   ) : (
-                    <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-2.5">
+                    <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4 gap-2.5">
                       {tvCollectionItems.map((channel) => {
                         const key = `tv:${channel.id}`;
                         const isActive = currentTvChannel?.id === channel.id;
@@ -2528,7 +2699,7 @@ export default function App() {
                     </p>
                   </div>
                 ) : (
-                  <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-2.5">
+                  <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4 gap-2.5">
                     {radioCollectionItems.map((station) => {
                       const isActive = currentStation?.stationuuid === station.stationuuid;
                       const isFav = favoritesSet.has(station.stationuuid);
@@ -2660,7 +2831,7 @@ export default function App() {
                         </div>
                       )}
 
-                      <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-2.5">
+                      <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4 gap-2.5">
                         {group.items.map((station) => {
                           const isActive = currentStation?.stationuuid === station.stationuuid;
                           const isFav = favoritesSet.has(station.stationuuid);
@@ -2883,7 +3054,7 @@ export default function App() {
       {/* Mobile Liquid Glass Bottom Navigation */}
       <nav
         aria-label="Alt menü"
-        className="lg:hidden fixed bottom-[max(0.5rem,env(safe-area-inset-bottom))] left-2 right-2 max-w-lg mx-auto z-20 h-14 rounded-2xl flex items-center justify-between p-1 bg-white/80 dark:bg-[#0c0f16]/85 backdrop-blur-2xl shadow-[0_10px_30px_rgba(0,0,0,0.18)] dark:shadow-[0_12px_40px_rgba(0,0,0,0.75)] border border-white/40 dark:border-white/12"
+        className="lg:hidden fixed bottom-[max(0.5rem,env(safe-area-inset-bottom))] left-2 right-2 max-w-lg md:max-w-2xl mx-auto z-20 h-14 md:h-16 rounded-2xl flex items-center justify-between p-1 bg-white/80 dark:bg-[#0c0f16]/85 backdrop-blur-2xl shadow-[0_10px_30px_rgba(0,0,0,0.18)] dark:shadow-[0_12px_40px_rgba(0,0,0,0.75)] border border-white/40 dark:border-white/12"
         style={{
           WebkitBackdropFilter: 'blur(24px)',
         }}

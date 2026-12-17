@@ -816,9 +816,20 @@ export function getTvLogoSources(channel: TvChannel): string[] {
   return out;
 }
 
+export function isHlsStreamUrl(rawUrl: string): boolean {
+  return /\.m3u8(\?|#|$)|\/playlist\.m3u8|\/chunklist|\/chunks\.m3u8/i.test(rawUrl || '');
+}
+
 export function getPlayableUrl(rawUrl: string, forceProxy = false): string {
-  const isHls = /\.m3u8(\?|#|$)/i.test(rawUrl);
-  if (!isHls && (forceProxy || /^http:\/\//i.test(rawUrl))) {
+  const isHls = isHlsStreamUrl(rawUrl);
+  if (isHls) {
+    if (forceProxy || /^http:\/\//i.test(rawUrl)) {
+      return `/api/hls?url=${encodeURIComponent(rawUrl)}`;
+    }
+    return rawUrl;
+  }
+  const isPlaylist = /\.(pls|m3u)(\?|#|$)/i.test(rawUrl);
+  if (forceProxy || isPlaylist || /^http:\/\//i.test(rawUrl)) {
     return `/api/stream?url=${encodeURIComponent(rawUrl)}`;
   }
   return rawUrl;

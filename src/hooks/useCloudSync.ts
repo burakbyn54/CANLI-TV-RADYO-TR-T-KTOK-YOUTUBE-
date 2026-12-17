@@ -42,6 +42,13 @@ interface UseCloudSyncOptions {
 
 export type CloudSyncState = 'signed-out' | 'connecting' | 'synced' | 'syncing' | 'error';
 
+function isTransientUnavailableError(err: unknown): boolean {
+  const code = (err as { code?: string })?.code;
+  if (code === 'unavailable' || code === 'deadline-exceeded') return true;
+  const msg = err instanceof Error ? err.message.toLowerCase() : '';
+  return msg.includes('client is offline') || msg.includes('unavailable');
+}
+
 function sanitizeId(raw: string): string {
   const cleaned = String(raw || '').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 128);
   return cleaned || `custom-${Date.now().toString(36)}`;
@@ -195,6 +202,7 @@ export function useCloudSync({
         }
       } catch (err) {
         if (!cancelled) setSyncState('error');
+        if (isTransientUnavailableError(err)) return;
         handleFirestoreError(err, OperationType.WRITE, userDocPath);
       }
     }
@@ -232,6 +240,7 @@ export function useCloudSync({
             })
             .catch((err) => {
               setSyncState('error');
+              if (isTransientUnavailableError(err)) return;
               handleFirestoreError(err, OperationType.CREATE, prefsPath);
             });
           return;
@@ -270,6 +279,7 @@ export function useCloudSync({
       },
       (error) => {
         setSyncState('error');
+        if (isTransientUnavailableError(error)) return;
         handleFirestoreError(error, OperationType.GET, prefsPath);
       }
     );
@@ -311,7 +321,10 @@ export function useCloudSync({
               ...payload,
               createdAt: serverTimestamp(),
               updatedAt: serverTimestamp(),
-            }).catch((err) => handleFirestoreError(err, OperationType.CREATE, `${customPath}/${safeId}`));
+            }).catch((err) => {
+              if (isTransientUnavailableError(err)) return;
+              handleFirestoreError(err, OperationType.CREATE, `${customPath}/${safeId}`);
+            });
           }
         }
 
@@ -321,6 +334,7 @@ export function useCloudSync({
       },
       (error) => {
         setSyncState('error');
+        if (isTransientUnavailableError(error)) return;
         handleFirestoreError(error, OperationType.LIST, customPath);
       }
     );
@@ -370,6 +384,7 @@ export function useCloudSync({
         setLastSyncedAt(Date.now());
       } catch (err) {
         setSyncState('error');
+        if (isTransientUnavailableError(err)) return;
         handleFirestoreError(err, OperationType.WRITE, prefsPath);
       }
     }, 1200);
@@ -392,6 +407,7 @@ export function useCloudSync({
           updatedAt: serverTimestamp(),
         });
       } catch (err) {
+        if (isTransientUnavailableError(err)) return;
         handleFirestoreError(err, OperationType.CREATE, path);
       }
     },
@@ -407,6 +423,7 @@ export function useCloudSync({
       try {
         await deleteDoc(doc(db, 'users', uid, 'customStations', safeId));
       } catch (err) {
+        if (isTransientUnavailableError(err)) return;
         handleFirestoreError(err, OperationType.DELETE, path);
       }
     },

@@ -42,6 +42,129 @@ function isSafePublicUrl(rawUrl: string): URL | null {
   }
 }
 
+const FALLBACK_TURKISH_STATIONS = [
+  {
+    stationuuid: 'fb-kral-fm',
+    name: 'Kral FM',
+    url_resolved: 'https://dogus.radyotvonline.com/kralfm/playlist.m3u8',
+    favicon: 'https://cdn.radyotvonline.com/logos/kralfm.png',
+    tags: 'pop,türkçe',
+    bitrate: 128,
+    codec: 'MP3',
+    state: 'İstanbul',
+    clickcount: 50000,
+    votes: 1200
+  },
+  {
+    stationuuid: 'fb-powerturk',
+    name: 'Power Türk',
+    url_resolved: 'https://powerswd.powergroup.com.tr/powerturk/playlist.m3u8',
+    favicon: '',
+    tags: 'pop,türkçe',
+    bitrate: 128,
+    codec: 'AAC',
+    state: 'İstanbul',
+    clickcount: 45000,
+    votes: 1100
+  },
+  {
+    stationuuid: 'fb-metro-fm',
+    name: 'Metro FM',
+    url_resolved: 'https://provisioning.streamtheworld.com/pls/METRO_FMAAC.pls',
+    favicon: '',
+    tags: 'pop,hit,dance',
+    bitrate: 128,
+    codec: 'AAC',
+    state: 'İstanbul',
+    clickcount: 40000,
+    votes: 950
+  },
+  {
+    stationuuid: 'fb-joy-turk',
+    name: 'Joy Türk',
+    url_resolved: 'https://provisioning.streamtheworld.com/pls/JOY_TURKAAC.pls',
+    favicon: '',
+    tags: 'slow,türkçe,pop',
+    bitrate: 128,
+    codec: 'AAC',
+    state: 'İstanbul',
+    clickcount: 38000,
+    votes: 900
+  },
+  {
+    stationuuid: 'fb-super-fm',
+    name: 'Süper FM',
+    url_resolved: 'https://provisioning.streamtheworld.com/pls/SUPER_FMAAC.pls',
+    favicon: '',
+    tags: 'pop,türkçe',
+    bitrate: 128,
+    codec: 'AAC',
+    state: 'İstanbul',
+    clickcount: 35000,
+    votes: 850
+  },
+  {
+    stationuuid: 'fb-best-fm',
+    name: 'Best FM',
+    url_resolved: 'https://bestfm.radyotvonline.com/bestfm/playlist.m3u8',
+    favicon: '',
+    tags: 'pop,türkçe,haber',
+    bitrate: 128,
+    codec: 'MP3',
+    state: 'İstanbul',
+    clickcount: 30000,
+    votes: 750
+  },
+  {
+    stationuuid: 'fb-alem-fm',
+    name: 'Alem FM',
+    url_resolved: 'https://turkmedya.radyotvonline.net/alemfm/playlist.m3u8',
+    favicon: '',
+    tags: 'pop,türkçe',
+    bitrate: 128,
+    codec: 'MP3',
+    state: 'İstanbul',
+    clickcount: 28000,
+    votes: 700
+  },
+  {
+    stationuuid: 'fb-show-radyo',
+    name: 'Show Radyo',
+    url_resolved: 'https://CukurovaMedya.radyotvonline.net/showradyo/playlist.m3u8',
+    favicon: '',
+    tags: 'pop,türkçe',
+    bitrate: 128,
+    codec: 'MP3',
+    state: 'İstanbul',
+    clickcount: 26000,
+    votes: 650
+  },
+  {
+    stationuuid: 'fb-kral-pop',
+    name: 'Kral Pop',
+    url_resolved: 'https://dogus.radyotvonline.com/kralpop/playlist.m3u8',
+    favicon: '',
+    tags: 'pop,türkçe',
+    bitrate: 128,
+    codec: 'MP3',
+    state: 'İstanbul',
+    clickcount: 25000,
+    votes: 600
+  },
+  {
+    stationuuid: 'fb-trt-radyo-1',
+    name: 'TRT Radyo 1',
+    url_resolved: 'https://radyo.trt.com.tr/master.m3u8',
+    favicon: '',
+    tags: 'haber,kültür,türkçe',
+    bitrate: 128,
+    codec: 'AAC',
+    state: 'Ankara',
+    clickcount: 24000,
+    votes: 550
+  }
+];
+
 async function fetchTurkishStations(): Promise<unknown[]> {
   if (stationsCache && Date.now() - stationsCache.timestamp < CACHE_TTL_MS) {
     return stationsCache.data;
@@ -49,7 +172,7 @@ async function fetchTurkishStations(): Promise<unknown[]> {
 
   for (const host of RADIO_HOSTS) {
     const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 10000);
+    const timeout = setTimeout(() => controller.abort(), 8000);
     try {
       const apiUrl = `https://${host}.api.radio-browser.info/json/stations/bycountrycodeexact/TR?hidebroken=true&order=clickcount&reverse=true&limit=1500`;
       const response = await fetch(apiUrl, {
@@ -87,7 +210,8 @@ async function fetchTurkishStations(): Promise<unknown[]> {
   if (stationsCache) {
     return stationsCache.data;
   }
-  throw new Error('Radio Browser API mirrors unreachable');
+  stationsCache = { timestamp: Date.now(), data: FALLBACK_TURKISH_STATIONS };
+  return FALLBACK_TURKISH_STATIONS;
 }
 
 interface RawTvChannel {
@@ -111,10 +235,76 @@ function parseExtinfAttr(line: string, attr: string): string {
   return m ? m[1].trim() : '';
 }
 
-function qualityScore(q: string): number {
-  const m = /(\d{3,4})p/i.exec(q);
-  return m ? Number(m[1]) : 0;
-}
+const VERIFIED_TR_CHANNELS: Record<string, { url: string; alts?: string[] }> = {
+  'trt haber': {
+    url: 'https://tv-trthaber.live.trt.com.tr/master.m3u8',
+    alts: ['https://trtcanli.trt.com.tr/master/trthaber/trthaber_720p.m3u8']
+  },
+  'trt 1': {
+    url: 'https://tv-trt1.live.trt.com.tr/master.m3u8',
+    alts: ['https://trtcanli.trt.com.tr/master/trt1/trt1_720p.m3u8']
+  },
+  'trt spor': {
+    url: 'https://tv-trtspor.live.trt.com.tr/master.m3u8'
+  },
+  'trt belgesel': {
+    url: 'https://tv-trtbelgesel.live.trt.com.tr/master.m3u8'
+  },
+  'trt çocuk': {
+    url: 'https://tv-trtcocuk.live.trt.com.tr/master.m3u8'
+  },
+  'show tv': {
+    url: 'https://ciner-live.daioncdn.net/showtv/showtv.m3u8'
+  },
+  'habertürk tv': {
+    url: 'https://ciner-live.daioncdn.net/haberturktv/haberturktv.m3u8'
+  },
+  'kanal d': {
+    url: 'https://demiroren-live.daioncdn.net/kanald/kanald.m3u8'
+  },
+  'cnn türk': {
+    url: 'https://demiroren-live.daioncdn.net/cnnturk/cnnturk.m3u8'
+  },
+  'star tv': {
+    url: 'https://dogus-live.daioncdn.net/startv/startv.m3u8'
+  },
+  'ntv': {
+    url: 'https://dogus-live.daioncdn.net/ntv/ntv.m3u8'
+  },
+  'tv8': {
+    url: 'https://tv8-live.daioncdn.net/tv8/tv8.m3u8'
+  },
+  'tv8.5': {
+    url: 'https://tv8-live.daioncdn.net/tv8bucuk/tv8bucuk.m3u8'
+  },
+  'atv': {
+    url: 'https://atv-live.tmgrup.com.tr/atv/atv_720p.m3u8'
+  },
+  'a haber': {
+    url: 'https://tds.tmgrup.com.tr/live/playlist.m3u8'
+  },
+  'a spor': {
+    url: 'https://aspor-live.tmgrup.com.tr/aspor/aspor_720p.m3u8'
+  },
+  'tgrt haber': {
+    url: 'https://iha.iha.com.tr/tgrthaber/tgrthaber_720p.m3u8'
+  },
+  'beyaz tv': {
+    url: 'https://beyaztv-live.daioncdn.net/beyaztv/beyaztv.m3u8'
+  },
+  'halk tv': {
+    url: 'https://halktv.daioncdn.net/halktv/halktv.m3u8'
+  },
+  'tele1': {
+    url: 'https://tele1.daioncdn.net/tele1/tele1.m3u8'
+  },
+  'sözcü tv': {
+    url: 'https://sozcutv.daioncdn.net/sozcutv/sozcutv.m3u8'
+  },
+  'krt': {
+    url: 'https://krt.daioncdn.net/krt/krt.m3u8'
+  }
+};
 
 function parseTurkishM3u(m3uText: string): RawTvChannel[] {
   const lines = m3uText.split(/\r?\n/);
@@ -154,15 +344,21 @@ function parseTurkishM3u(m3uText: string): RawTvChannel[] {
           : '';
 
         if (cleanName) {
+          const lowerKey = cleanName.toLocaleLowerCase('tr-TR');
+          const verified = VERIFIED_TR_CHANNELS[lowerKey];
+          const primaryUrl = verified ? verified.url : safeStream.toString();
+          const altsList = verified?.alts ? [...verified.alts, safeStream.toString()] : [safeStream.toString()];
+
           rawList.push({
             id: tvgId || `tv-${rawList.length + 1}`,
             name: cleanName,
-            url: safeStream.toString(),
+            url: primaryUrl,
             logo: safeLogo,
             group: groupTitle,
             quality,
             geoBlocked,
             not247,
+            alts: altsList,
           });
         }
       }
@@ -172,38 +368,7 @@ function parseTurkishM3u(m3uText: string): RawTvChannel[] {
     }
   }
 
-  // Deduplicate by normalized name while preserving alternatives
-  const byName = new Map<string, RawTvChannel>();
-  for (const ch of rawList) {
-    const key = ch.name.toLowerCase().replace(/\s+(hd|sd|fhd|uhd|4k)$/i, '').replace(/[^a-z0-9çğıöşü]/gi, '');
-    if (!key) continue;
-    const prev = byName.get(key);
-    if (!prev) {
-      byName.set(key, { ...ch, alts: [] });
-    } else {
-      const chBetter =
-        qualityScore(ch.quality) > qualityScore(prev.quality) ||
-        (qualityScore(ch.quality) === qualityScore(prev.quality) &&
-          ch.url.startsWith('https://') &&
-          !prev.url.startsWith('https://'));
-
-      if (chBetter) {
-        const alts = Array.from(new Set([prev.url, ...(prev.alts || [])])).filter((u) => u !== ch.url).slice(0, 3);
-        byName.set(key, {
-          ...ch,
-          logo: ch.logo || prev.logo,
-          group: ch.group !== 'Undefined' ? ch.group : prev.group,
-          alts,
-        });
-      } else {
-        prev.logo = prev.logo || ch.logo;
-        const alts = Array.from(new Set([...(prev.alts || []), ch.url])).filter((u) => u !== prev.url).slice(0, 3);
-        prev.alts = alts;
-      }
-    }
-  }
-
-  return Array.from(byName.values()).sort((a, b) => a.name.localeCompare(b.name, 'tr'));
+  return rawList.sort((a, b) => a.name.localeCompare(b.name, 'tr'));
 }
 
 async function fetchTurkishTvChannels(): Promise<RawTvChannel[]> {
@@ -321,6 +486,55 @@ async function startServer() {
       res.json({ channels });
     } catch {
       res.status(502).json({ error: 'TV kanalları alınamadı' });
+    }
+  });
+
+  app.get('/api/tv/live-fallback', async (req, res) => {
+    const name = typeof req.query.name === 'string' ? req.query.name.trim() : '';
+    if (!name) {
+      res.json({ videoId: null });
+      return;
+    }
+    const searchQ = `${name} canlı yayın`;
+    try {
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 8000);
+      const searchUrl = `https://www.youtube.com/results?search_query=${encodeURIComponent(searchQ)}&hl=tr&gl=TR&sp=EgJAAQ%3D%3D`;
+      const response = await fetch(searchUrl, {
+        signal: controller.signal,
+        headers: {
+          'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+          Accept: 'text/html',
+        },
+      });
+      clearTimeout(timeout);
+      if (!response.ok) {
+        res.json({ videoId: null });
+        return;
+      }
+      const html = await response.text();
+      const match = html.match(/var ytInitialData = (\{.+?\});<\/script>/);
+      if (!match) {
+        res.json({ videoId: null });
+        return;
+      }
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const data = JSON.parse(match[1]) as any;
+      const sections = data?.contents?.twoColumnSearchResultsRenderer?.primaryContents?.sectionListRenderer?.contents || [];
+      for (const sec of sections) {
+        const contents = sec?.itemSectionRenderer?.contents || [];
+        for (const c of contents) {
+          const v = c?.videoRenderer;
+          if (v?.videoId) {
+            const vTitle = (v.title?.runs || []).map((r: { text?: string }) => r.text || '').join('').trim();
+            res.json({ videoId: v.videoId, title: vTitle });
+            return;
+          }
+        }
+      }
+      res.json({ videoId: null });
+    } catch {
+      res.json({ videoId: null });
     }
   });
 
