@@ -24,19 +24,36 @@ export class ErrorBoundary extends React.Component<
   render() {
     if (this.state.hasError) {
       return (
-        <div className="min-h-screen flex items-center justify-center bg-slate-50 dark:bg-[#090b10] text-slate-900 dark:text-slate-100 p-6">
-          <div className="max-w-md w-full rounded-3xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#171c24] p-6 text-center shadow-xl space-y-4">
-            <h1 className="text-xl font-extrabold">Bir şeyler ters gitti</h1>
-            <p className="text-sm text-slate-600 dark:text-slate-300">
-              Uygulama beklenmeyen bir hatayla karşılaştı. Sayfayı yenileyerek kaldığın yerden devam edebilirsin.
+        <div className="min-h-screen flex items-center justify-center bg-[#080a0f] text-stone-100 p-6">
+          <div className="max-w-md w-full rounded-3xl border border-white/10 bg-[#121621] p-6 text-center shadow-2xl space-y-4">
+            <h1 className="text-xl font-extrabold text-white">Bir şeyler ters gitti</h1>
+            <p className="text-sm text-stone-300">
+              Uygulama beklenmeyen bir durumla karşılaştı. Sayfayı yenileyebilir veya önbelleği temizleyip yeniden başlatabilirsiniz.
             </p>
-            <button
-              type="button"
-              onClick={() => window.location.reload()}
-              className="min-h-[46px] px-6 rounded-2xl bg-rose-600 hover:bg-rose-700 text-white font-semibold text-sm cursor-pointer"
-            >
-              Sayfayı yenile
-            </button>
+            <div className="flex flex-col sm:flex-row items-center justify-center gap-3 pt-2">
+              <button
+                type="button"
+                onClick={() => window.location.reload()}
+                className="w-full sm:w-auto min-h-[44px] px-5 rounded-xl bg-white/10 hover:bg-white/20 text-white font-semibold text-sm cursor-pointer transition"
+              >
+                Sayfayı Yenile
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  try {
+                    localStorage.clear();
+                    sessionStorage.clear();
+                  } catch {
+                    // ignore
+                  }
+                  window.location.reload();
+                }}
+                className="w-full sm:w-auto min-h-[44px] px-5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white font-semibold text-sm cursor-pointer transition"
+              >
+                Önbelleği Temizle
+              </button>
+            </div>
           </div>
         </div>
       );

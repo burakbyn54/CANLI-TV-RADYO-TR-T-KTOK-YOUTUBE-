@@ -57,7 +57,8 @@ const TT_SUBS_KEY = 'radyo_tiktok_subs';
 
 function readStoredList<T>(key: string): T[] {
   try {
-    const raw = localStorage.getItem(key);
+    if (typeof window === 'undefined' || !window.localStorage) return [];
+    const raw = window.localStorage.getItem(key);
     if (!raw) return [];
     const parsed = JSON.parse(raw);
     return Array.isArray(parsed) ? parsed : [];
@@ -68,7 +69,8 @@ function readStoredList<T>(key: string): T[] {
 
 function writeStoredList<T>(key: string, items: T[]): void {
   try {
-    localStorage.setItem(key, JSON.stringify(items));
+    if (typeof window === 'undefined' || !window.localStorage) return;
+    window.localStorage.setItem(key, JSON.stringify(items));
   } catch {
     // ignore quota errors
   }

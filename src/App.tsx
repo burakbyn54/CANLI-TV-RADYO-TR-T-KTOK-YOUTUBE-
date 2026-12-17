@@ -74,7 +74,8 @@ const FALLBACK_HOSTS = ['de1', 'de2', 'nl1', 'at1', 'fi1'];
 
 function readJsonStorage<T>(key: string, fallback: T): T {
   try {
-    const raw = localStorage.getItem(key);
+    if (typeof window === 'undefined' || !window.localStorage) return fallback;
+    const raw = window.localStorage.getItem(key);
     return raw ? (JSON.parse(raw) as T) : fallback;
   } catch {
     return fallback;
@@ -83,7 +84,8 @@ function readJsonStorage<T>(key: string, fallback: T): T {
 
 function writeJsonStorage(key: string, value: unknown): void {
   try {
-    localStorage.setItem(key, JSON.stringify(value));
+    if (typeof window === 'undefined' || !window.localStorage) return;
+    window.localStorage.setItem(key, JSON.stringify(value));
   } catch {
     // ignore storage quota errors
   }

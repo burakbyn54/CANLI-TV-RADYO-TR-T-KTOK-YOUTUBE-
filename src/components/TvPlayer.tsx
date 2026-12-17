@@ -111,6 +111,7 @@ export const TvPlayer: React.FC<TvPlayerProps> = ({
   const dialogRef = useRef<HTMLDivElement | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
+  const ytIframeRef = useRef<HTMLIFrameElement | null>(null);
   const hlsRef = useRef<Hls | null>(null);
 
   const [status, setStatus] = useState<StreamStatus>('connecting');
@@ -118,6 +119,12 @@ export const TvPlayer: React.FC<TvPlayerProps> = ({
   const [isPaused, setIsPaused] = useState(false);
   const [isMuted, setIsMuted] = useState(false);
   const [volume, setVolume] = useState(1);
+
+  const sendYtCommand = useCallback((func: string, args: unknown[] = []) => {
+    const win = ytIframeRef.current?.contentWindow;
+    if (!win) return;
+    win.postMessage(JSON.stringify({ event: 'command', func, args }), '*');
+  }, []);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [isCompactLandscape, setIsCompactLandscape] = useState(() =>
     typeof window !== 'undefined'
@@ -186,13 +193,22 @@ export const TvPlayer: React.FC<TvPlayerProps> = ({
     };
   }, []);
 
-  // Sync mute & volume to video element
+  // Sync mute & volume to video element and YouTube iframe
   useEffect(() => {
     const v = videoRef.current;
-    if (!v) return;
-    v.volume = volume;
-    v.muted = isMuted;
-  }, [volume, isMuted, channel?.id]);
+    if (v) {
+      v.volume = volume;
+      v.muted = isMuted;
+    }
+    if (ytFallbackId) {
+      if (isMuted) {
+        sendYtCommand('mute');
+      } else {
+        sendYtCommand('unMute');
+        sendYtCommand('setVolume', [Math.max(10, Math.round(volume * 100))]);
+      }
+    }
+  }, [volume, isMuted, channel?.id, ytFallbackId, sendYtCommand]);
 
   // Track browser & iOS WebKit fullscreen state
   useEffect(() => {
@@ -266,6 +282,8 @@ export const TvPlayer: React.FC<TvPlayerProps> = ({
           setResolvingFallback(false);
           if (data?.videoId) {
             setYtFallbackId(data.videoId);
+            setIsMuted(false);
+            setVolume(1);
             setIsPaused(false);
             setStatus('playing');
             setErrorMsg(null);
@@ -405,7 +423,30 @@ export const TvPlayer: React.FC<TvPlayerProps> = ({
     };
   }, [channel, candidates, attemptIndex, retryNonce]);
 
+  const handleYtIframeLoad = useCallback(() => {
+    const win = ytIframeRef.current?.contentWindow;
+    if (!win) return;
+    win.postMessage(JSON.stringify({ event: 'listening', id: 1 }), '*');
+    sendYtCommand('unMute');
+    sendYtCommand('setVolume', [100]);
+    sendYtCommand('playVideo');
+  }, [sendYtCommand]);
+
   const togglePlayPause = useCallback(() => {
+    if (ytFallbackId) {
+      if (isPaused) {
+        sendYtCommand('playVideo');
+        sendYtCommand('unMute');
+        setIsPaused(false);
+        setStatus('playing');
+      } else {
+        sendYtCommand('pauseVideo');
+        setIsPaused(true);
+        setStatus('paused');
+      }
+      setControlsVisible(true);
+      return;
+    }
     const v = videoRef.current;
     if (!v) return;
     if (v.paused) {
@@ -417,7 +458,7 @@ export const TvPlayer: React.FC<TvPlayerProps> = ({
       v.pause();
     }
     setControlsVisible(true);
-  }, []);
+  }, [ytFallbackId, isPaused, sendYtCommand]);
 
   const handleVideoTap = useCallback(() => {
     if (isLandscapeTheater) {
@@ -658,10 +699,10 @@ export const TvPlayer: React.FC<TvPlayerProps> = ({
         >
           {ytFallbackId ? (
             <iframe
+              ref={ytIframeRef}
               key={ytFallbackId}
-              src={`https://www.youtube.com/embed/${encodeURIComponent(ytFallbackId)}?autoplay=1&mute=${
-                isMuted ? 1 : 0
-              }&rel=0&playsinline=1`}
+              onLoad={handleYtIframeLoad}
+              src={`https://www.youtube.com/embed/${encodeURIComponent(ytFallbackId)}?autoplay=1&mute=0&rel=0&playsinline=1&enablejsapi=1`}
               title={`${channel.name} Canlı Yayın`}
               allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
               allowFullScreen
