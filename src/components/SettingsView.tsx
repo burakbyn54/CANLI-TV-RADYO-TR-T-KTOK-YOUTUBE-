@@ -225,11 +225,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               aria-label="Sıralama"
               value={sortMode}
               onChange={(e) => onSortChange(e.target.value as SortMode)}
-              className="min-h-[38px] rounded-xl border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-[#1e242f] px-3 text-sm font-medium outline-none"
+              className="min-h-[38px] rounded-xl border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-[#1e242f] text-stone-900 dark:text-stone-100 px-3 text-sm font-medium outline-none cursor-pointer"
             >
-              <option value="az">A → Z</option>
-              <option value="pop">En popüler</option>
-              <option value="q">En kaliteli</option>
+              <option value="az" className="bg-white dark:bg-[#1e242f] text-stone-900 dark:text-stone-100">A → Z</option>
+              <option value="pop" className="bg-white dark:bg-[#1e242f] text-stone-900 dark:text-stone-100">En popüler</option>
+              <option value="q" className="bg-white dark:bg-[#1e242f] text-stone-900 dark:text-stone-100">En kaliteli</option>
             </select>
           </div>
 
@@ -239,11 +239,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               aria-label="Şehir filtresi"
               value={selectedCity}
               onChange={(e) => onCityChange(e.target.value)}
-              className="max-w-[190px] min-h-[38px] rounded-xl border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-[#1e242f] px-3 text-sm font-medium outline-none"
+              className="max-w-[190px] min-h-[38px] rounded-xl border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-[#1e242f] text-stone-900 dark:text-stone-100 px-3 text-sm font-medium outline-none cursor-pointer"
             >
-              <option value="">Tüm şehirler</option>
+              <option value="" className="bg-white dark:bg-[#1e242f] text-stone-900 dark:text-stone-100">Tüm şehirler</option>
               {cityCounts.map((c) => (
-                <option key={c.name} value={c.name}>
+                <option key={c.name} value={c.name} className="bg-white dark:bg-[#1e242f] text-stone-900 dark:text-stone-100">
                   {c.name} ({c.count})
                 </option>
               ))}

@@ -332,162 +332,164 @@ export default function App() {
 
   const favoritesSet = useMemo(() => new Set(favorites), [favorites]);
 
-  // Fetch stations on mount
-  useEffect(() => {
-    let cancelled = false;
+  const stationFetchSeqRef = useRef(0);
+  const tvFetchSeqRef = useRef(0);
 
-    async function loadStations() {
-      setLoading(true);
-      setLoadError(null);
+  const loadStations = useCallback(async () => {
+    const seq = ++stationFetchSeqRef.current;
+    setLoading(true);
+    setLoadError(null);
 
-      // 1. Try server proxy first
-      try {
-        const res = await fetch('/api/stations');
-        if (res.ok) {
-          const json = (await res.json()) as { stations?: Partial<RadioStation>[] };
-          if (Array.isArray(json.stations) && json.stations.length > 0) {
-            if (!cancelled) {
-              setRawStations(json.stations);
-              setFromCache(false);
-              setLoading(false);
-              writeJsonStorage('radyo_cache', { t: Date.now(), d: json.stations });
-            }
-            return;
+    // 1. Try server proxy first
+    try {
+      const res = await fetch('/api/stations');
+      if (res.ok) {
+        const json = (await res.json()) as { stations?: Partial<RadioStation>[] };
+        if (Array.isArray(json.stations) && json.stations.length > 0) {
+          if (stationFetchSeqRef.current === seq) {
+            setRawStations(json.stations);
+            setFromCache(false);
+            setLoading(false);
+            writeJsonStorage('radyo_cache', { t: Date.now(), d: json.stations });
           }
+          return;
+        }
+      }
+    } catch {
+      // fallback to direct mirrors
+    }
+
+    // 2. Fallback to Radio Browser mirrors directly
+    for (const host of FALLBACK_HOSTS) {
+      if (stationFetchSeqRef.current !== seq) return;
+      const ctrl = new AbortController();
+      const timeout = window.setTimeout(() => ctrl.abort(), 12000);
+      try {
+        const url = `https://${host}.api.radio-browser.info/json/stations/bycountrycodeexact/TR?hidebroken=true&order=clickcount&reverse=true&limit=1500`;
+        const res = await fetch(url, { signal: ctrl.signal });
+        window.clearTimeout(timeout);
+        if (!res.ok) continue;
+        const data = (await res.json()) as Partial<RadioStation>[];
+        if (Array.isArray(data) && data.length > 0) {
+          const slim = data.map((s) => ({
+            stationuuid: s.stationuuid,
+            name: s.name,
+            url_resolved: s.url_resolved,
+            favicon: s.favicon,
+            homepage: s.homepage,
+            tags: s.tags,
+            bitrate: s.bitrate,
+            codec: s.codec,
+            state: s.state,
+            clickcount: s.clickcount,
+            votes: s.votes,
+          }));
+          if (stationFetchSeqRef.current === seq) {
+            setRawStations(slim);
+            setFromCache(false);
+            setLoading(false);
+            writeJsonStorage('radyo_cache', { t: Date.now(), d: slim });
+          }
+          return;
         }
       } catch {
-        // fallback to direct mirrors
-      }
-
-      // 2. Fallback to Radio Browser mirrors directly
-      for (const host of FALLBACK_HOSTS) {
-        const ctrl = new AbortController();
-        const timeout = window.setTimeout(() => ctrl.abort(), 12000);
-        try {
-          const url = `https://${host}.api.radio-browser.info/json/stations/bycountrycodeexact/TR?hidebroken=true&order=clickcount&reverse=true&limit=1500`;
-          const res = await fetch(url, { signal: ctrl.signal });
-          window.clearTimeout(timeout);
-          if (!res.ok) continue;
-          const data = (await res.json()) as Partial<RadioStation>[];
-          if (Array.isArray(data) && data.length > 0) {
-            const slim = data.map((s) => ({
-              stationuuid: s.stationuuid,
-              name: s.name,
-              url_resolved: s.url_resolved,
-              favicon: s.favicon,
-              homepage: s.homepage,
-              tags: s.tags,
-              bitrate: s.bitrate,
-              codec: s.codec,
-              state: s.state,
-              clickcount: s.clickcount,
-              votes: s.votes,
-            }));
-            if (!cancelled) {
-              setRawStations(slim);
-              setFromCache(false);
-              setLoading(false);
-              writeJsonStorage('radyo_cache', { t: Date.now(), d: slim });
-            }
-            return;
-          }
-        } catch {
-          window.clearTimeout(timeout);
-        }
-      }
-
-      // 3. Fallback to offline cache
-      const cached = readJsonStorage<{ t: number; d: Partial<RadioStation>[] } | null>(
-        'radyo_cache',
-        null
-      );
-      if (cached && Array.isArray(cached.d) && cached.d.length > 0) {
-        if (!cancelled) {
-          setRawStations(cached.d);
-          setFromCache(true);
-          setLoading(false);
-        }
-        return;
-      }
-
-      if (!cancelled) {
-        setLoadError('İstasyonlar yüklenemedi. İnternet bağlantını kontrol et.');
-        setLoading(false);
+        window.clearTimeout(timeout);
       }
     }
 
+    // 3. Fallback to offline cache
+    const cached = readJsonStorage<{ t: number; d: Partial<RadioStation>[] } | null>(
+      'radyo_cache',
+      null
+    );
+    if (cached && Array.isArray(cached.d) && cached.d.length > 0) {
+      if (stationFetchSeqRef.current === seq) {
+        setRawStations(cached.d);
+        setFromCache(true);
+        setLoading(false);
+      }
+      return;
+    }
+
+    if (stationFetchSeqRef.current === seq) {
+      setLoadError('İstasyonlar yüklenemedi. İnternet bağlantını kontrol et.');
+      setLoading(false);
+    }
+  }, []);
+
+  const loadTvChannels = useCallback(async () => {
+    const seq = ++tvFetchSeqRef.current;
+    setTvLoading(true);
+    setTvLoadError(null);
+
+    try {
+      const res = await fetch('/api/tv');
+      if (res.ok) {
+        const json = (await res.json()) as { channels?: Partial<RawTvChannel>[] };
+        if (Array.isArray(json.channels) && json.channels.length > 0) {
+          if (tvFetchSeqRef.current === seq) {
+            setRawTvChannels(json.channels);
+            setTvLoading(false);
+            writeJsonStorage('radyo_tv_cache', { t: Date.now(), d: json.channels });
+          }
+          return;
+        }
+      }
+    } catch {
+      // fallback to direct M3U
+    }
+
+    try {
+      const res = await fetch('https://iptv-org.github.io/iptv/countries/tr.m3u');
+      if (res.ok) {
+        const text = await res.text();
+        const parsed = parseTvM3uFallback(text);
+        if (parsed.length > 0) {
+          if (tvFetchSeqRef.current === seq) {
+            setRawTvChannels(parsed);
+            setTvLoading(false);
+            writeJsonStorage('radyo_tv_cache', { t: Date.now(), d: parsed });
+          }
+          return;
+        }
+      }
+    } catch {
+      // fallback to offline cache
+    }
+
+    const cached = readJsonStorage<{ t: number; d: Partial<RawTvChannel>[] } | null>(
+      'radyo_tv_cache',
+      null
+    );
+    if (cached && Array.isArray(cached.d) && cached.d.length > 0) {
+      if (tvFetchSeqRef.current === seq) {
+        setRawTvChannels(cached.d);
+        setTvLoading(false);
+      }
+      return;
+    }
+
+    if (tvFetchSeqRef.current === seq) {
+      setTvLoadError('TV kanalları yüklenemedi. İnternet bağlantını kontrol et.');
+      setTvLoading(false);
+    }
+  }, []);
+
+  // Fetch stations on mount
+  useEffect(() => {
     loadStations();
     return () => {
-      cancelled = true;
+      stationFetchSeqRef.current += 1;
     };
-  }, []);
+  }, [loadStations]);
 
   // Fetch Turkish live TV channels on mount
   useEffect(() => {
-    let cancelled = false;
-
-    async function loadTvChannels() {
-      setTvLoading(true);
-      setTvLoadError(null);
-
-      try {
-        const res = await fetch('/api/tv');
-        if (res.ok) {
-          const json = (await res.json()) as { channels?: Partial<RawTvChannel>[] };
-          if (Array.isArray(json.channels) && json.channels.length > 0) {
-            if (!cancelled) {
-              setRawTvChannels(json.channels);
-              setTvLoading(false);
-              writeJsonStorage('radyo_tv_cache', { t: Date.now(), d: json.channels });
-            }
-            return;
-          }
-        }
-      } catch {
-        // fallback to direct M3U
-      }
-
-      try {
-        const res = await fetch('https://iptv-org.github.io/iptv/countries/tr.m3u');
-        if (res.ok) {
-          const text = await res.text();
-          const parsed = parseTvM3uFallback(text);
-          if (parsed.length > 0) {
-            if (!cancelled) {
-              setRawTvChannels(parsed);
-              setTvLoading(false);
-              writeJsonStorage('radyo_tv_cache', { t: Date.now(), d: parsed });
-            }
-            return;
-          }
-        }
-      } catch {
-        // fallback to offline cache
-      }
-
-      const cached = readJsonStorage<{ t: number; d: Partial<RawTvChannel>[] } | null>(
-        'radyo_tv_cache',
-        null
-      );
-      if (cached && Array.isArray(cached.d) && cached.d.length > 0) {
-        if (!cancelled) {
-          setRawTvChannels(cached.d);
-          setTvLoading(false);
-        }
-        return;
-      }
-
-      if (!cancelled) {
-        setTvLoadError('TV kanalları yüklenemedi. İnternet bağlantını kontrol et.');
-        setTvLoading(false);
-      }
-    }
-
     loadTvChannels();
     return () => {
-      cancelled = true;
+      tvFetchSeqRef.current += 1;
     };
-  }, []);
+  }, [loadTvChannels]);
 
   // Restore last played station once stations are loaded
   const restoredLastRef = useRef(false);
@@ -2150,8 +2152,8 @@ export default function App() {
                   <p className="font-semibold text-stone-800 dark:text-stone-200">{tvLoadError}</p>
                   <button
                     type="button"
-                    onClick={() => window.location.reload()}
-                    className="mt-4 min-h-[44px] px-5 rounded-xl bg-rose-600 text-white text-sm font-semibold cursor-pointer"
+                    onClick={() => void loadTvChannels()}
+                    className="mt-4 min-h-[44px] px-5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-sm font-semibold cursor-pointer transition"
                   >
                     Tekrar dene
                   </button>
@@ -2276,11 +2278,11 @@ export default function App() {
                         aria-label="Sıralama"
                         value={sortMode}
                         onChange={(e) => setSortMode(e.target.value as SortMode)}
-                        className="min-h-[46px] rounded-2xl border border-stone-200/90 dark:border-white/[0.09] bg-white dark:bg-[#10131b] px-3.5 text-sm font-medium shadow-xs outline-none cursor-pointer"
+                        className="min-h-[46px] rounded-2xl border border-stone-200/90 dark:border-white/[0.09] bg-white dark:bg-[#10131b] text-stone-900 dark:text-stone-100 px-3.5 text-sm font-medium shadow-xs outline-none cursor-pointer"
                       >
-                        <option value="az">A → Z</option>
-                        <option value="pop">En popüler</option>
-                        <option value="q">En kaliteli</option>
+                        <option value="az" className="bg-white dark:bg-[#10131b] text-stone-900 dark:text-stone-100">A → Z</option>
+                        <option value="pop" className="bg-white dark:bg-[#10131b] text-stone-900 dark:text-stone-100">En popüler</option>
+                        <option value="q" className="bg-white dark:bg-[#10131b] text-stone-900 dark:text-stone-100">En kaliteli</option>
                       </select>
                     )}
 
@@ -2288,11 +2290,11 @@ export default function App() {
                       aria-label="Şehir filtresi"
                       value={selectedCity}
                       onChange={(e) => setSelectedCity(e.target.value)}
-                      className="max-w-[175px] min-h-[46px] rounded-2xl border border-stone-200/90 dark:border-white/[0.09] bg-white dark:bg-[#10131b] px-3.5 text-sm font-medium shadow-xs outline-none cursor-pointer"
+                      className="max-w-[175px] min-h-[46px] rounded-2xl border border-stone-200/90 dark:border-white/[0.09] bg-white dark:bg-[#10131b] text-stone-900 dark:text-stone-100 px-3.5 text-sm font-medium shadow-xs outline-none cursor-pointer"
                     >
-                      <option value="">Tüm şehirler</option>
+                      <option value="" className="bg-white dark:bg-[#10131b] text-stone-900 dark:text-stone-100">Tüm şehirler</option>
                       {cityCounts.map((c) => (
-                        <option key={c.name} value={c.name}>
+                        <option key={c.name} value={c.name} className="bg-white dark:bg-[#10131b] text-stone-900 dark:text-stone-100">
                           {c.name} ({c.count})
                         </option>
                       ))}
@@ -2437,8 +2439,8 @@ export default function App() {
                   <p className="font-semibold text-stone-800 dark:text-stone-200">{loadError}</p>
                   <button
                     type="button"
-                    onClick={() => window.location.reload()}
-                    className="mt-4 min-h-[44px] px-5 rounded-xl bg-rose-600 text-white text-sm font-semibold cursor-pointer"
+                    onClick={() => void loadStations()}
+                    className="mt-4 min-h-[44px] px-5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-sm font-semibold cursor-pointer transition"
                   >
                     Tekrar dene
                   </button>

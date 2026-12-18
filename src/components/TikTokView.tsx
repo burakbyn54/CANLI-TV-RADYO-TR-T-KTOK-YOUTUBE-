@@ -96,9 +96,6 @@ function parseTikTokInput(input: string): {
   value: string;
 } {
   const trimmed = input.trim();
-  if (/^@[a-zA-Z0-9_.-]{2,40}$/.test(trimmed)) {
-    return { kind: 'username', value: trimmed.slice(1) };
-  }
   try {
     const url = new URL(trimmed);
     const host = url.hostname.toLowerCase();
@@ -112,7 +109,7 @@ function parseTikTokInput(input: string): {
       }
     }
   } catch {
-    // plain search text
+    // plain search text (including @username queries to list all matching profiles)
   }
   return { kind: 'query', value: trimmed };
 }
@@ -193,8 +190,10 @@ export const TikTokView: React.FC<TikTokViewProps> = ({
   const [videos, setVideos] = useState<TikTokVideoItem[]>([]);
   const [accounts, setAccounts] = useState<TikTokAccountItem[]>([]);
   const [feedNextCursor, setFeedNextCursor] = useState<string | null>(null);
+  const [accountNextCursor, setAccountNextCursor] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadingMoreFeed, setLoadingMoreFeed] = useState(false);
+  const [loadingMoreAccounts, setLoadingMoreAccounts] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [showAllAccounts, setShowAllAccounts] = useState(false);
 
@@ -233,6 +232,7 @@ export const TikTokView: React.FC<TikTokViewProps> = ({
     setLoading(true);
     setErrorMsg(null);
     setFeedNextCursor(null);
+    setAccountNextCursor(null);
     setShowAllAccounts(false);
     try {
       const params = new URLSearchParams();
@@ -244,16 +244,52 @@ export const TikTokView: React.FC<TikTokViewProps> = ({
         videos?: TikTokVideoItem[];
         accounts?: TikTokAccountItem[];
         nextCursor?: string | null;
+        accountNextCursor?: string | null;
       };
       setVideos(Array.isArray(data.videos) ? data.videos : []);
-      setAccounts(Array.isArray(data.accounts) ? data.accounts : []);
+      setAccounts(query && Array.isArray(data.accounts) ? data.accounts : []);
       setFeedNextCursor(data.nextCursor ?? null);
+      setAccountNextCursor(query ? data.accountNextCursor ?? null : null);
     } catch {
       setErrorMsg('TikTok içerikleri şu an yüklenemedi. Tekrar dene.');
     } finally {
       setLoading(false);
     }
   }, []);
+
+  const loadMoreSearchAccounts = useCallback(async () => {
+    if (!accountNextCursor || loadingMoreAccounts) return;
+    setLoadingMoreAccounts(true);
+    setShowAllAccounts(true);
+    try {
+      const res = await fetch(
+        `/api/tiktok/accounts?cursor=${encodeURIComponent(accountNextCursor)}`
+      );
+      if (!res.ok) {
+        setAccountNextCursor(null);
+        return;
+      }
+      const data = (await res.json()) as {
+        accounts?: TikTokAccountItem[];
+        nextCursor?: string | null;
+      };
+      const incoming = Array.isArray(data.accounts) ? data.accounts : [];
+      if (incoming.length > 0) {
+        setAccounts((prev) => {
+          const seen = new Set(prev.map((a) => a.username.toLowerCase()));
+          return [
+            ...prev,
+            ...incoming.filter((a) => !seen.has(a.username.toLowerCase())),
+          ];
+        });
+      }
+      setAccountNextCursor(data.nextCursor ?? null);
+    } catch {
+      // ignore transient error
+    } finally {
+      setLoadingMoreAccounts(false);
+    }
+  }, [accountNextCursor, loadingMoreAccounts]);
 
   useEffect(() => {
     if (
@@ -704,7 +740,7 @@ export const TikTokView: React.FC<TikTokViewProps> = ({
     searchFilter !== 'videos';
   const showVideosInFeed = !isSearching || searchFilter !== 'accounts';
   const visibleAccounts =
-    searchFilter === 'accounts' || showAllAccounts ? accounts : accounts.slice(0, 8);
+    searchFilter === 'accounts' || showAllAccounts ? accounts : accounts.slice(0, 12);
 
   return (
     <div className="max-w-7xl 2xl:max-w-[1600px] mx-auto space-y-4">
@@ -816,7 +852,7 @@ export const TikTokView: React.FC<TikTokViewProps> = ({
               className="min-h-[40px] px-3.5 rounded-xl bg-white dark:bg-[#10131b] border border-stone-200/90 dark:border-white/[0.08] text-xs font-semibold inline-flex items-center gap-2 hover:bg-stone-50 dark:hover:bg-white/[0.06] transition cursor-pointer"
             >
               <ArrowLeft className="w-4 h-4" />
-              <span>Akışa dön</span>
+              <span>{isSearching ? 'Sonuçlara dön' : 'Akışa dön'}</span>
             </button>
           </div>
 
@@ -1250,22 +1286,42 @@ export const TikTokView: React.FC<TikTokViewProps> = ({
             </div>
           ) : (
             <div className="space-y-6">
-              {/* ALL DISCOVERED TIKTOK ACCOUNTS */}
+              {/* ALL DISCOVERED TIKTOK PROFILES (ONLY WHEN SEARCHING) */}
               {showAccountsInFeed && (
-                <section aria-label="TikTok hesapları" className="space-y-3">
-                  <div className="flex items-center justify-between gap-2 px-0.5">
+                <section aria-label="TikTok profilleri" className="space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2 px-0.5">
                     <h2 className="text-xs font-bold uppercase tracking-wider text-stone-500 dark:text-stone-400 tabular-nums">
-                      Hesaplar ({accounts.length})
+                      Hesaplar ({accounts.length}
+                      {accountNextCursor ? '+' : ''})
                     </h2>
-                    {accounts.length > 8 && searchFilter !== 'accounts' && (
-                      <button
-                        type="button"
-                        onClick={() => setShowAllAccounts((prev) => !prev)}
-                        className="text-xs font-bold text-rose-600 dark:text-rose-400 hover:underline cursor-pointer"
-                      >
-                        {showAllAccounts ? 'Daha az göster' : `Tümünü gör (${accounts.length})`}
-                      </button>
-                    )}
+                    <div className="flex items-center gap-3">
+                      {accounts.length > 12 && searchFilter !== 'accounts' && (
+                        <button
+                          type="button"
+                          onClick={() => setShowAllAccounts((prev) => !prev)}
+                          className="text-xs font-bold text-rose-600 dark:text-rose-400 hover:underline cursor-pointer"
+                        >
+                          {showAllAccounts ? 'Daha az göster' : `Tümünü gör (${accounts.length})`}
+                        </button>
+                      )}
+                      {accountNextCursor && (
+                        <button
+                          type="button"
+                          disabled={loadingMoreAccounts}
+                          onClick={() => void loadMoreSearchAccounts()}
+                          className="min-h-[34px] px-3 rounded-lg bg-stone-900 dark:bg-white/[0.12] hover:bg-stone-800 dark:hover:bg-white/[0.2] disabled:opacity-60 text-white text-xs font-bold inline-flex items-center gap-1.5 transition cursor-pointer"
+                        >
+                          {loadingMoreAccounts ? (
+                            <>
+                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                              <span>Yükleniyor…</span>
+                            </>
+                          ) : (
+                            <span>Daha fazla hesap</span>
+                          )}
+                        </button>
+                      )}
+                    </div>
                   </div>
                   <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-4 gap-3">
                     {visibleAccounts.map((acc) => {
@@ -1334,23 +1390,25 @@ export const TikTokView: React.FC<TikTokViewProps> = ({
               {/* VIDEO GRID */}
               {showVideosInFeed &&
                 (displayedVideos.length === 0 ? (
-                  <div className="rounded-2xl border border-stone-200/90 dark:border-white/[0.08] bg-white dark:bg-[#10131b] p-10 text-center space-y-2">
-                    <Clock className="w-8 h-8 text-stone-400 mx-auto" />
-                    <h2 className="text-base font-bold">
-                      {activeCategory === 'saved' && !customQuery
-                        ? 'Henüz kaydedilmiş TikTok videosu yok'
-                        : activeCategory === 'history' && !customQuery
-                        ? 'Henüz izleme geçmişin yok'
-                        : 'Video bulunamadı'}
-                    </h2>
-                    <p className="text-sm text-stone-500 dark:text-stone-400 max-w-md mx-auto">
-                      {activeCategory === 'saved' && !customQuery
-                        ? 'Beğendiğin TikTok videolarını yer imi simgesiyle kaydedebilirsin.'
-                        : activeCategory === 'history' && !customQuery
-                        ? 'İzlediğin TikTok videoları burada listelenir.'
-                        : 'Farklı bir arama kelimesi dene veya @kullanıcıadı yaz.'}
-                    </p>
-                  </div>
+                  showAccountsInFeed && searchFilter === 'all' ? null : (
+                    <div className="rounded-2xl border border-stone-200/90 dark:border-white/[0.08] bg-white dark:bg-[#10131b] p-10 text-center space-y-2">
+                      <Clock className="w-8 h-8 text-stone-400 mx-auto" />
+                      <h2 className="text-base font-bold">
+                        {activeCategory === 'saved' && !customQuery
+                          ? 'Henüz kaydedilmiş TikTok videosu yok'
+                          : activeCategory === 'history' && !customQuery
+                          ? 'Henüz izleme geçmişin yok'
+                          : 'Video bulunamadı'}
+                      </h2>
+                      <p className="text-sm text-stone-500 dark:text-stone-400 max-w-md mx-auto">
+                        {activeCategory === 'saved' && !customQuery
+                          ? 'Beğendiğin TikTok videolarını yer imi simgesiyle kaydedebilirsin.'
+                          : activeCategory === 'history' && !customQuery
+                          ? 'İzlediğin TikTok videoları burada listelenir.'
+                          : 'Farklı bir arama kelimesi dene veya yukarıdaki profillere dokun.'}
+                      </p>
+                    </div>
+                  )
                 ) : (
                   <div className="space-y-4">
                     <div className="flex items-center justify-between gap-2 px-0.5">

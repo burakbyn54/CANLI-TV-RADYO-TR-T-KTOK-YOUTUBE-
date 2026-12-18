@@ -117,7 +117,6 @@ function extractYouTubeChannelId(input: string): string | null {
   } catch {
     // keep raw trimmed
   }
-  if (/^@[\p{L}\p{N}_.-]{2,60}$/u.test(trimmed)) return trimmed;
   if (/^UC[a-zA-Z0-9_-]{20,26}$/.test(trimmed)) return trimmed;
   if (/^(c|user)\/[\p{L}\p{N}_.-]{2,80}$/iu.test(trimmed)) return trimmed;
   try {
@@ -220,8 +219,10 @@ export const YouTubeView: React.FC<YouTubeViewProps> = ({
   const [items, setItems] = useState<YouTubeVideoItem[]>([]);
   const [channels, setChannels] = useState<YouTubeChannelItem[]>([]);
   const [feedNextCursor, setFeedNextCursor] = useState<string | null>(null);
+  const [channelNextCursor, setChannelNextCursor] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadingMoreFeed, setLoadingMoreFeed] = useState(false);
+  const [loadingMoreChannels, setLoadingMoreChannels] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [showAllChannels, setShowAllChannels] = useState(false);
 
@@ -413,23 +414,29 @@ export const YouTubeView: React.FC<YouTubeViewProps> = ({
     return () => window.clearTimeout(timer);
   }, [searchInput]);
 
-  const fetchResults = useCallback(async (query: string, shortsOnly = false) => {
+  const fetchResults = useCallback(async (query: string, shortsOnly = false, isUserSearch = false) => {
     setLoading(true);
     setErrorMsg(null);
     setFeedNextCursor(null);
+    setChannelNextCursor(null);
     setShowAllChannels(false);
     try {
       const modeParam = shortsOnly ? '&mode=shorts' : '';
-      const res = await fetch(`/api/youtube/search?q=${encodeURIComponent(query)}${modeParam}`);
+      const searchParam = isUserSearch ? '&search=1' : '&search=0';
+      const res = await fetch(
+        `/api/youtube/search?q=${encodeURIComponent(query)}${modeParam}${searchParam}`
+      );
       if (!res.ok) throw new Error('HTTP error');
       const data = (await res.json()) as {
         items?: YouTubeVideoItem[];
         channels?: YouTubeChannelItem[];
         nextCursor?: string | null;
+        channelNextCursor?: string | null;
       };
       setItems(Array.isArray(data.items) ? data.items : []);
-      setChannels(Array.isArray(data.channels) ? data.channels : []);
+      setChannels(isUserSearch && Array.isArray(data.channels) ? data.channels : []);
       setFeedNextCursor(data.nextCursor ?? null);
+      setChannelNextCursor(isUserSearch ? data.channelNextCursor ?? null : null);
     } catch {
       setErrorMsg('YouTube içerikleri şu an yüklenemedi. Tekrar dene.');
     } finally {
@@ -457,7 +464,7 @@ export const YouTubeView: React.FC<YouTubeViewProps> = ({
         const seen = new Set(prev.map((v) => v.id));
         return [...prev, ...incomingItems.filter((v) => !seen.has(v.id))];
       });
-      if (incomingChannels.length > 0) {
+      if (customQuery && incomingChannels.length > 0) {
         setChannels((prev) => {
           const seen = new Set(prev.map((c) => c.id));
           return [...prev, ...incomingChannels.filter((c) => !seen.has(c.id))];
@@ -469,7 +476,36 @@ export const YouTubeView: React.FC<YouTubeViewProps> = ({
     } finally {
       setLoadingMoreFeed(false);
     }
-  }, [feedNextCursor, loadingMoreFeed]);
+  }, [feedNextCursor, loadingMoreFeed, customQuery]);
+
+  const loadMoreSearchChannels = useCallback(async () => {
+    if (!channelNextCursor || loadingMoreChannels) return;
+    setLoadingMoreChannels(true);
+    setShowAllChannels(true);
+    try {
+      const res = await fetch(`/api/youtube/channels?cursor=${encodeURIComponent(channelNextCursor)}`);
+      if (!res.ok) {
+        setChannelNextCursor(null);
+        return;
+      }
+      const data = (await res.json()) as {
+        channels?: YouTubeChannelItem[];
+        nextCursor?: string | null;
+      };
+      const incomingChannels = Array.isArray(data.channels) ? data.channels : [];
+      if (incomingChannels.length > 0) {
+        setChannels((prev) => {
+          const seen = new Set(prev.map((c) => c.id));
+          return [...prev, ...incomingChannels.filter((c) => !seen.has(c.id))];
+        });
+      }
+      setChannelNextCursor(data.nextCursor ?? null);
+    } catch {
+      // ignore transient errors
+    } finally {
+      setLoadingMoreChannels(false);
+    }
+  }, [channelNextCursor, loadingMoreChannels]);
 
   useEffect(() => {
     if ((activeCategory === 'saved' || activeCategory === 'history' || activeCategory === 'subs') && !customQuery) {
@@ -480,7 +516,7 @@ export const YouTubeView: React.FC<YouTubeViewProps> = ({
     const cat = YT_CATEGORIES.find((c) => c.id === activeCategory);
     const query = customQuery || cat?.query || YT_CATEGORIES[0].query;
     const shortsOnly = !customQuery && activeCategory === 'shorts';
-    void fetchResults(query, shortsOnly);
+    void fetchResults(query, shortsOnly, Boolean(customQuery));
   }, [activeCategory, customQuery, fetchResults]);
 
   // Fetch watch details & related videos when activeVideo changes
@@ -878,7 +914,7 @@ export const YouTubeView: React.FC<YouTubeViewProps> = ({
     ? displayedItems.filter((v) => !v.isShort)
     : [];
   const visibleChannels =
-    searchFilter === 'channels' || showAllChannels ? channels : channels.slice(0, 8);
+    searchFilter === 'channels' || showAllChannels ? channels : channels.slice(0, 12);
 
   return (
     <div className="max-w-7xl 2xl:max-w-[1600px] mx-auto space-y-4">
@@ -1895,7 +1931,11 @@ export const YouTubeView: React.FC<YouTubeViewProps> = ({
                 type="button"
                 onClick={() => {
                   const cat = YT_CATEGORIES.find((c) => c.id === activeCategory);
-                  void fetchResults(customQuery || cat?.query || YT_CATEGORIES[0].query);
+                  void fetchResults(
+                    customQuery || cat?.query || YT_CATEGORIES[0].query,
+                    !customQuery && activeCategory === 'shorts',
+                    Boolean(customQuery)
+                  );
                 }}
                 className="min-h-[44px] px-5 rounded-xl bg-rose-600 text-white text-sm font-semibold inline-flex items-center gap-2 cursor-pointer"
               >
@@ -1905,22 +1945,42 @@ export const YouTubeView: React.FC<YouTubeViewProps> = ({
             </div>
           ) : (
             <div className="space-y-7">
-              {/* ALL DISCOVERED CHANNELS (BROWSE & SEARCH) */}
+              {/* ALL DISCOVERED CHANNELS (ONLY WHEN SEARCHING) */}
               {showChannelsInFeed && (
                 <section aria-label="YouTube kanalları" className="space-y-3">
-                  <div className="flex items-center justify-between gap-2 px-0.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2 px-0.5">
                     <h2 className="text-xs font-bold uppercase tracking-wider text-stone-500 dark:text-stone-400 tabular-nums">
-                      Kanallar ({channels.length})
+                      Kanallar ({channels.length}
+                      {channelNextCursor ? '+' : ''})
                     </h2>
-                    {channels.length > 8 && searchFilter !== 'channels' && (
-                      <button
-                        type="button"
-                        onClick={() => setShowAllChannels((prev) => !prev)}
-                        className="text-xs font-bold text-rose-600 dark:text-rose-400 hover:underline cursor-pointer"
-                      >
-                        {showAllChannels ? 'Daha az göster' : `Tümünü gör (${channels.length})`}
-                      </button>
-                    )}
+                    <div className="flex items-center gap-3">
+                      {channels.length > 12 && searchFilter !== 'channels' && (
+                        <button
+                          type="button"
+                          onClick={() => setShowAllChannels((prev) => !prev)}
+                          className="text-xs font-bold text-rose-600 dark:text-rose-400 hover:underline cursor-pointer"
+                        >
+                          {showAllChannels ? 'Daha az göster' : `Tümünü gör (${channels.length})`}
+                        </button>
+                      )}
+                      {channelNextCursor && (
+                        <button
+                          type="button"
+                          disabled={loadingMoreChannels}
+                          onClick={() => void loadMoreSearchChannels()}
+                          className="min-h-[34px] px-3 rounded-lg bg-stone-900 dark:bg-white/[0.12] hover:bg-stone-800 dark:hover:bg-white/[0.2] disabled:opacity-60 text-white text-xs font-bold inline-flex items-center gap-1.5 transition cursor-pointer"
+                        >
+                          {loadingMoreChannels ? (
+                            <>
+                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                              <span>Yükleniyor…</span>
+                            </>
+                          ) : (
+                            <span>Daha fazla kanal</span>
+                          )}
+                        </button>
+                      )}
+                    </div>
                   </div>
                   <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-4 gap-3">
                     {visibleChannels.map((ch) => {
@@ -1982,23 +2042,25 @@ export const YouTubeView: React.FC<YouTubeViewProps> = ({
               {/* VIDEO & SHORTS RESULTS */}
               {showVideosInFeed &&
                 (displayedItems.length === 0 ? (
-                  <div className="rounded-2xl border border-stone-200/90 dark:border-white/[0.08] bg-white dark:bg-[#10131b] p-10 text-center space-y-2">
-                    <Clock className="w-8 h-8 text-stone-400 mx-auto" />
-                    <h2 className="text-base font-bold">
-                      {activeCategory === 'saved' && !customQuery
-                        ? 'Henüz kaydedilmiş YouTube videosu yok'
-                        : activeCategory === 'history' && !customQuery
-                        ? 'Henüz izleme geçmişin yok'
-                        : 'Sonuç bulunamadı'}
-                    </h2>
-                    <p className="text-sm text-stone-500 dark:text-stone-400 max-w-md mx-auto">
-                      {activeCategory === 'saved' && !customQuery
-                        ? 'Beğendiğin canlı yayınları veya videoları yer imi simgesiyle kaydedebilirsin.'
-                        : activeCategory === 'history' && !customQuery
-                        ? 'İzlediğin YouTube videoları ve canlı yayınları burada listelenir.'
-                        : 'Farklı bir arama kelimesi dene veya doğrudan bir YouTube linki yapıştır.'}
-                    </p>
-                  </div>
+                  showChannelsInFeed && searchFilter === 'all' ? null : (
+                    <div className="rounded-2xl border border-stone-200/90 dark:border-white/[0.08] bg-white dark:bg-[#10131b] p-10 text-center space-y-2">
+                      <Clock className="w-8 h-8 text-stone-400 mx-auto" />
+                      <h2 className="text-base font-bold">
+                        {activeCategory === 'saved' && !customQuery
+                          ? 'Henüz kaydedilmiş YouTube videosu yok'
+                          : activeCategory === 'history' && !customQuery
+                          ? 'Henüz izleme geçmişin yok'
+                          : 'Video bulunamadı'}
+                      </h2>
+                      <p className="text-sm text-stone-500 dark:text-stone-400 max-w-md mx-auto">
+                        {activeCategory === 'saved' && !customQuery
+                          ? 'Beğendiğin canlı yayınları veya videoları yer imi simgesiyle kaydedebilirsin.'
+                          : activeCategory === 'history' && !customQuery
+                          ? 'İzlediğin YouTube videoları ve canlı yayınları burada listelenir.'
+                          : 'Farklı bir arama kelimesi dene veya doğrudan bir YouTube linki yapıştır.'}
+                      </p>
+                    </div>
+                  )
                 ) : (
                   <div className="space-y-7">
                     {isShortsFeedView ? (

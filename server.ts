@@ -540,11 +540,27 @@ async function startServer() {
 
   const ytSearchCache = new Map<
     string,
-    { timestamp: number; items: unknown[]; channels: unknown[]; nextCursor: string | null }
+    {
+      timestamp: number;
+      items: unknown[];
+      channels: unknown[];
+      nextCursor: string | null;
+      channelNextCursor: string | null;
+    }
   >();
   const ytSearchCursorCache = new Map<
     string,
     { timestamp: number; query: string; pageIndex: number; seenIds: string[]; shortsOnly?: boolean }
+  >();
+  const ytChannelSearchCursorCache = new Map<
+    string,
+    {
+      timestamp: number;
+      apiKey: string;
+      clientVersion: string;
+      continuation: string;
+      seenIds: string[];
+    }
   >();
   let ytSearchCursorSeq = 0;
   const ytSuggestCache = new Map<string, { timestamp: number; suggestions: string[] }>();
@@ -565,6 +581,22 @@ async function startServer() {
     ytSearchCursorSeq += 1;
     const key = `ytsc_${ytSearchCursorSeq}_${Date.now().toString(36)}`;
     ytSearchCursorCache.set(key, { ...entry, timestamp: Date.now() });
+    return key;
+  }
+
+  function createYtChannelSearchCursor(entry: {
+    apiKey: string;
+    clientVersion: string;
+    continuation: string;
+    seenIds: string[];
+  }): string {
+    if (ytChannelSearchCursorCache.size > 200) {
+      const oldest = ytChannelSearchCursorCache.keys().next().value;
+      if (oldest) ytChannelSearchCursorCache.delete(oldest);
+    }
+    ytSearchCursorSeq += 1;
+    const key = `ytch_${ytSearchCursorSeq}_${Date.now().toString(36)}`;
+    ytChannelSearchCursorCache.set(key, { ...entry, timestamp: Date.now() });
     return key;
   }
 
@@ -658,7 +690,7 @@ async function startServer() {
         }
 
         const oc = c?.officialCardViewModel;
-        if (oc?.header?.pageHeaderViewModel && channels.length < 24) {
+        if (oc?.header?.pageHeaderViewModel && channels.length < 150) {
           const ph = oc.header.pageHeaderViewModel;
           const ocId = ph.rendererContext?.commandContext?.onTap?.innertubeCommand?.browseEndpoint?.browseId || '';
           const ocTitle = ph.title?.dynamicTextViewModel?.text?.content?.trim() || '';
@@ -694,8 +726,8 @@ async function startServer() {
           }
         }
 
-        const ch = c?.channelRenderer;
-        if (ch?.channelId && !seenChannels.has(ch.channelId) && channels.length < 24) {
+        const ch = c?.channelRenderer || c?.gridChannelRenderer;
+        if (ch?.channelId && !seenChannels.has(ch.channelId) && channels.length < 150) {
           seenChannels.add(ch.channelId);
           const chTitle = ch.title?.simpleText?.trim() || ch.title?.runs?.[0]?.text?.trim() || '';
           const chThumbs = ch.thumbnail?.thumbnails || [];
@@ -703,14 +735,15 @@ async function startServer() {
           const avatar = rawAvatar.startsWith('//') ? `https:${rawAvatar}` : rawAvatar;
           const subRaw = ch.subscriberCountText?.simpleText?.trim() || '';
           const vidRaw = ch.videoCountText?.simpleText?.trim() || '';
-          const handle = subRaw.startsWith('@') ? subRaw : '';
+          const urlPath = ch.navigationEndpoint?.browseEndpoint?.canonicalBaseUrl || '';
+          const handleFromPath = urlPath.startsWith('/@') ? urlPath.slice(1) : '';
+          const handle = subRaw.startsWith('@') ? subRaw : handleFromPath;
           const subscribers = subRaw.startsWith('@') ? vidRaw : subRaw || vidRaw;
           const description = (ch.descriptionSnippet?.runs || [])
             .map((r: { text?: string }) => r.text || '')
             .join('')
             .trim();
           const verified = Array.isArray(ch.ownerBadges) && ch.ownerBadges.length > 0;
-          const urlPath = ch.navigationEndpoint?.browseEndpoint?.canonicalBaseUrl || '';
           if (chTitle) {
             channels.push({
               id: ch.channelId,
@@ -825,7 +858,7 @@ async function startServer() {
           const views = v.shortViewCountText?.simpleText?.trim() || '';
           const publishedAt = v.publishedTimeText?.simpleText?.trim() || '';
 
-          if (channelId && channel && !seenChannels.has(channelId) && channels.length < 24) {
+          if (channelId && channel && !seenChannels.has(channelId) && channels.length < 150) {
             seenChannels.add(channelId);
             channels.push({
               id: channelId,
@@ -924,7 +957,13 @@ async function startServer() {
     sp: string | undefined,
     seenVideos: Set<string>,
     seenChannels: Set<string>
-  ): Promise<{ items: YtSearchVideoItem[]; channels: YtSearchChannelItem[] } | null> {
+  ): Promise<{
+    items: YtSearchVideoItem[];
+    channels: YtSearchChannelItem[];
+    nextContinuation: string | null;
+    apiKey: string;
+    clientVersion: string;
+  } | null> {
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 11000);
     try {
@@ -960,12 +999,165 @@ async function startServer() {
           ?.contents || [];
       const items: YtSearchVideoItem[] = [];
       const channels: YtSearchChannelItem[] = [];
-      parseYouTubeSearchSections(sections, items, channels, seenVideos, seenChannels);
-      return { items, channels };
+      const nextContinuation = parseYouTubeSearchSections(
+        sections,
+        items,
+        channels,
+        seenVideos,
+        seenChannels
+      );
+      return { items, channels, nextContinuation, apiKey, clientVersion };
     } catch {
       clearTimeout(timeout);
       return null;
     }
+  }
+
+  async function fetchYouTubeSearchContinuation(
+    apiKey: string,
+    clientVersion: string,
+    continuation: string,
+    seenVideos: Set<string>,
+    seenChannels: Set<string>
+  ): Promise<{
+    items: YtSearchVideoItem[];
+    channels: YtSearchChannelItem[];
+    nextContinuation: string | null;
+  } | null> {
+    if (!apiKey || !continuation) return null;
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 9000);
+    try {
+      const response = await fetch(
+        `https://www.youtube.com/youtubei/v1/search?key=${encodeURIComponent(apiKey)}`,
+        {
+          method: 'POST',
+          signal: controller.signal,
+          headers: {
+            'Content-Type': 'application/json',
+            'User-Agent':
+              'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+            'Accept-Language': 'tr-TR,tr;q=0.9,en;q=0.8',
+            Cookie: YT_COOKIE_HEADER,
+          },
+          body: JSON.stringify({
+            context: {
+              client: {
+                clientName: 'WEB',
+                clientVersion: clientVersion || YT_DEFAULT_CLIENT_VERSION,
+                hl: 'tr',
+                gl: 'TR',
+              },
+            },
+            continuation,
+          }),
+        }
+      );
+      clearTimeout(timeout);
+      if (!response.ok) return null;
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const json = (await response.json()) as any;
+      const cmds = Array.isArray(json?.onResponseReceivedCommands)
+        ? json.onResponseReceivedCommands
+        : [];
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const sections: any[] = [];
+      for (const cmd of cmds) {
+        const contItems = cmd?.appendContinuationItemsAction?.continuationItems;
+        if (Array.isArray(contItems)) sections.push(...contItems);
+      }
+      const items: YtSearchVideoItem[] = [];
+      const channels: YtSearchChannelItem[] = [];
+      const nextCont = parseYouTubeSearchSections(
+        sections,
+        items,
+        channels,
+        seenVideos,
+        seenChannels
+      );
+      return { items, channels, nextContinuation: nextCont };
+    } catch {
+      clearTimeout(timeout);
+      return null;
+    }
+  }
+
+  function foldTurkishAscii(text: string): string {
+    return text
+      .replace(/ç/gi, 'c')
+      .replace(/ğ/gi, 'g')
+      .replace(/ı/g, 'i')
+      .replace(/İ/g, 'i')
+      .replace(/ö/gi, 'o')
+      .replace(/ş/gi, 's')
+      .replace(/ü/gi, 'u');
+  }
+
+  async function resolveYouTubeHandleChannel(rawQuery: string): Promise<YtSearchChannelItem | null> {
+    const clean = rawQuery.trim().replace(/^@/, '');
+    if (!clean || clean.length < 2 || clean.length > 40) return null;
+    const candidates = Array.from(
+      new Set(
+        [
+          clean.replace(/\s+/g, ''),
+          foldTurkishAscii(clean).replace(/\s+/g, ''),
+        ].filter((c) => /^[\p{L}\p{N}_.-]{2,40}$/u.test(c))
+      )
+    );
+    for (const handle of candidates) {
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 3500);
+      try {
+        const res = await fetch(`https://www.youtube.com/@${encodeURIComponent(handle)}?hl=tr&gl=TR`, {
+          signal: controller.signal,
+          headers: {
+            'User-Agent':
+              'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+            'Accept-Language': 'tr-TR,tr;q=0.9,en;q=0.8',
+            Cookie: YT_COOKIE_HEADER,
+          },
+        });
+        clearTimeout(timeout);
+        if (!res.ok) continue;
+        const html = await res.text();
+        const m = html.match(/var ytInitialData = (\{.+?\});<\/script>/);
+        if (!m) continue;
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        const data = JSON.parse(m[1]) as any;
+        const id = data?.metadata?.channelMetadataRenderer?.externalId || '';
+        const title = data?.metadata?.channelMetadataRenderer?.title || '';
+        if (!id || !title) continue;
+        const ph = data?.header?.pageHeaderRenderer?.content?.pageHeaderViewModel;
+        const avSources =
+          ph?.image?.decoratedAvatarViewModel?.avatar?.avatarViewModel?.image?.sources ||
+          data?.metadata?.channelMetadataRenderer?.avatar?.thumbnails ||
+          [];
+        const rawAv = avSources[avSources.length - 1]?.url || '';
+        const avatar = rawAv.startsWith('//') ? `https:${rawAv}` : rawAv;
+        let resolvedHandle = `@${handle}`;
+        let subscribers = '';
+        for (const row of ph?.metadata?.contentMetadataViewModel?.metadataRows || []) {
+          for (const part of row?.metadataParts || []) {
+            const t = part?.text?.content?.trim() || '';
+            if (t.startsWith('@')) resolvedHandle = t;
+            else if (/abone|subscriber/i.test(t)) subscribers = t;
+          }
+        }
+        return {
+          id,
+          title,
+          handle: resolvedHandle,
+          subscribers,
+          description: data?.metadata?.channelMetadataRenderer?.description?.slice(0, 140) || '',
+          avatar,
+          verified: false,
+          urlPath: `/${resolvedHandle}`,
+        };
+      } catch {
+        clearTimeout(timeout);
+      }
+    }
+    return null;
   }
 
   const YT_SHORTS_PAGE_QUERIES = [
@@ -975,6 +1167,43 @@ async function startServer() {
     'Türkiye yemek mutfak #shorts',
     'Türkiye eğlence vlog #shorts',
   ] as const;
+
+  app.get('/api/youtube/channels', async (req, res) => {
+    const cursorParam = typeof req.query.cursor === 'string' ? req.query.cursor.trim() : '';
+    if (!cursorParam) {
+      res.status(400).json({ error: 'Geçersiz kanal arama oturumu' });
+      return;
+    }
+    const entry = ytChannelSearchCursorCache.get(cursorParam);
+    if (!entry || Date.now() - entry.timestamp > 30 * 60 * 1000) {
+      res.status(410).json({ error: 'Kanal arama oturumu süresi doldu' });
+      return;
+    }
+    ytChannelSearchCursorCache.delete(cursorParam);
+
+    const seenVideos = new Set<string>();
+    const seenChannels = new Set<string>(entry.seenIds);
+    const page = await fetchYouTubeSearchContinuation(
+      entry.apiKey,
+      entry.clientVersion,
+      entry.continuation,
+      seenVideos,
+      seenChannels
+    );
+
+    const channels = page?.channels ?? [];
+    const nextCursor = page?.nextContinuation
+      ? createYtChannelSearchCursor({
+          apiKey: entry.apiKey,
+          clientVersion: entry.clientVersion,
+          continuation: page.nextContinuation,
+          seenIds: Array.from(seenChannels),
+        })
+      : null;
+
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ channels, nextCursor });
+  });
 
   app.get('/api/youtube/search', async (req, res) => {
     const cursorParam = typeof req.query.cursor === 'string' ? req.query.cursor.trim() : '';
@@ -1040,15 +1269,21 @@ async function startServer() {
     }
 
     const rawQ = typeof req.query.q === 'string' ? req.query.q.trim() : '';
+    const isSearch = req.query.search === '1';
     const shortsOnly =
       req.query.mode === 'shorts' || rawQ.toLowerCase().includes('#shorts');
     const query = (rawQ || 'Türkiye gündem müzik spor belgesel').slice(0, 120);
-    const cacheKey = `${shortsOnly ? 'shorts' : 'all'}::${query.toLocaleLowerCase('tr-TR')}`;
+    const cacheKey = `${isSearch ? 's1' : 's0'}::${shortsOnly ? 'shorts' : 'all'}::${query.toLocaleLowerCase('tr-TR')}`;
 
     const cached = ytSearchCache.get(cacheKey);
     if (cached && Date.now() - cached.timestamp < YT_CACHE_TTL_MS) {
       res.setHeader('Cache-Control', 'public, max-age=180');
-      res.json({ items: cached.items, channels: cached.channels, nextCursor: cached.nextCursor });
+      res.json({
+        items: cached.items,
+        channels: cached.channels,
+        nextCursor: cached.nextCursor,
+        channelNextCursor: cached.channelNextCursor,
+      });
       return;
     }
 
@@ -1079,19 +1314,28 @@ async function startServer() {
         const firstKey = ytSearchCache.keys().next().value;
         if (firstKey) ytSearchCache.delete(firstKey);
       }
-      ytSearchCache.set(cacheKey, { timestamp: Date.now(), items, channels: [], nextCursor });
+      ytSearchCache.set(cacheKey, {
+        timestamp: Date.now(),
+        items,
+        channels: [],
+        nextCursor,
+        channelNextCursor: null,
+      });
       res.setHeader('Cache-Control', 'public, max-age=180');
-      res.json({ items, channels: [], nextCursor });
+      res.json({ items, channels: [], nextCursor, channelNextCursor: null });
       return;
     }
 
-    // Fetch default results + pure channels tab (sp=EgIQAg%3D%3D) in parallel so every query surfaces rich Turkish channels & videos
-    const [mainPage, channelsPage] = await Promise.all([
+    // Only resolve & deeply paginate YouTube channels when the user is actively searching
+    const [mainPage, channelsPage, directHandleChannel] = await Promise.all([
       fetchYouTubeSearchPage(query, undefined, seenVideos, seenChannels),
-      fetchYouTubeSearchPage(query, 'EgIQAg%3D%3D', new Set<string>(), new Set<string>()),
+      isSearch
+        ? fetchYouTubeSearchPage(query, 'EgIQAg%3D%3D', new Set<string>(), new Set<string>())
+        : Promise.resolve(null),
+      isSearch ? resolveYouTubeHandleChannel(query) : Promise.resolve(null),
     ]);
 
-    if (!mainPage && !channelsPage) {
+    if (!mainPage && !channelsPage && !directHandleChannel) {
       res.status(502).json({ error: 'YouTube bağlantısı kurulamadı' });
       return;
     }
@@ -1114,17 +1358,50 @@ async function startServer() {
 
     const channels: YtSearchChannelItem[] = [];
     const chIds = new Set<string>();
-    for (const ch of channelsPage?.channels ?? []) {
-      if (!chIds.has(ch.id) && channels.length < 24) {
-        chIds.add(ch.id);
-        channels.push(ch);
+    let channelNextCursor: string | null = null;
+
+    if (isSearch) {
+      const pushChannel = (ch: YtSearchChannelItem | null | undefined) => {
+        if (ch?.id && !chIds.has(ch.id)) {
+          chIds.add(ch.id);
+          channels.push(ch);
+        }
+      };
+
+      pushChannel(directHandleChannel);
+      for (const ch of channelsPage?.channels ?? []) pushChannel(ch);
+
+      // Fetch up to 2 continuation pages of the dedicated Channels tab so ALL matching channels surface immediately
+      let chCont = channelsPage?.nextContinuation || null;
+      const chApiKey = channelsPage?.apiKey || ytConfigCache?.apiKey || '';
+      const chVer = channelsPage?.clientVersion || ytConfigCache?.clientVersion || YT_DEFAULT_CLIENT_VERSION;
+      const contSeenChannels = new Set<string>(chIds);
+      for (let pageStep = 0; pageStep < 2 && chCont && chApiKey; pageStep++) {
+        const extraChPage = await fetchYouTubeSearchContinuation(
+          chApiKey,
+          chVer,
+          chCont,
+          new Set<string>(),
+          contSeenChannels
+        );
+        if (!extraChPage || extraChPage.channels.length === 0) {
+          chCont = null;
+          break;
+        }
+        for (const ch of extraChPage.channels) pushChannel(ch);
+        chCont = extraChPage.nextContinuation;
       }
-    }
-    for (const ch of mainPage?.channels ?? []) {
-      if (!chIds.has(ch.id) && channels.length < 24) {
-        chIds.add(ch.id);
-        channels.push(ch);
+
+      if (chCont && chApiKey) {
+        channelNextCursor = createYtChannelSearchCursor({
+          apiKey: chApiKey,
+          clientVersion: chVer,
+          continuation: chCont,
+          seenIds: Array.from(chIds),
+        });
       }
+
+      for (const ch of mainPage?.channels ?? []) pushChannel(ch);
     }
 
     const nextCursor = createYtSearchCursor({
@@ -1138,12 +1415,16 @@ async function startServer() {
         const firstKey = ytSearchCache.keys().next().value;
         if (firstKey) ytSearchCache.delete(firstKey);
       }
-      if (items.length > 0) {
-        ytSearchCache.set(cacheKey, { timestamp: Date.now(), items, channels, nextCursor });
-      }
+      ytSearchCache.set(cacheKey, {
+        timestamp: Date.now(),
+        items,
+        channels,
+        nextCursor,
+        channelNextCursor,
+      });
     }
     res.setHeader('Cache-Control', 'public, max-age=180');
-    res.json({ items, channels, nextCursor });
+    res.json({ items, channels, nextCursor, channelNextCursor });
   });
 
   type YtChannelVideo = {
@@ -2123,14 +2404,30 @@ async function startServer() {
     timestamp: number;
   };
 
+  type TtAccountCursorState = {
+    keywords: string;
+    cursor: number;
+    seenUsernames: string[];
+    timestamp: number;
+  };
+
   const TT_CACHE_TTL_MS = 3 * 60 * 1000;
   const ttFeedCache = new Map<
     string,
-    { timestamp: number; payload: { videos: TikTokVideo[]; accounts: TikTokAccount[]; nextCursor: string | null } }
+    {
+      timestamp: number;
+      payload: {
+        videos: TikTokVideo[];
+        accounts: TikTokAccount[];
+        nextCursor: string | null;
+        accountNextCursor: string | null;
+      };
+    }
   >();
   const ttUserCache = new Map<string, { timestamp: number; details: TikTokAccountDetails }>();
   const ttUserCursorCache = new Map<string, TtUserCursorState>();
   const ttFeedCursorCache = new Map<string, TtFeedCursorState>();
+  const ttAccountCursorCache = new Map<string, TtAccountCursorState>();
 
   let lastTikwmRequestAt = 0;
   let tikwmQueue: Promise<void> = Promise.resolve();
@@ -2424,6 +2721,34 @@ async function startServer() {
     return token;
   }
 
+  function createTtAccountCursor(state: Omit<TtAccountCursorState, 'timestamp'>): string {
+    const token = randomBytes(12).toString('hex');
+    if (ttAccountCursorCache.size > 150) {
+      const oldest = ttAccountCursorCache.keys().next().value;
+      if (oldest) ttAccountCursorCache.delete(oldest);
+    }
+    ttAccountCursorCache.set(token, { ...state, timestamp: Date.now() });
+    return token;
+  }
+
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  function mapTikwmSearchUser(entry: any): TikTokAccount | null {
+    const u = entry?.user;
+    const st = entry?.statistics ?? entry?.stats;
+    if (!u?.uniqueId) return null;
+    return {
+      id: String(u.id || u.uid || u.uniqueId),
+      username: String(u.uniqueId),
+      nickname: String(u.nickname || u.uniqueId),
+      avatar: String(u.avatarMedium || u.avatarThumb || u.avatarLarger || ''),
+      verified: Boolean(u.verified || (u.verificationType && u.verificationType > 0)),
+      followers: Number(st?.followerCount) || 0,
+      likes: Number(st?.heartCount ?? st?.heart ?? st?.totalFavorited) || 0,
+      videoCount: Number(st?.videoCount ?? st?.awemeCount) || 0,
+      bio: String(u.signature || '').trim() || undefined,
+    };
+  }
+
   app.get('/api/tiktok/stream', async (req, res) => {
     const rawUrl = typeof req.query.url === 'string' ? req.query.url : '';
     const safeUrl = isSafeTikTokCdnUrl(rawUrl);
@@ -2570,6 +2895,50 @@ async function startServer() {
     res.status(404).json({ error: 'TikTok videosu çözümlenemedi' });
   });
 
+  app.get('/api/tiktok/accounts', async (req, res) => {
+    const cursorParam = typeof req.query.cursor === 'string' ? req.query.cursor.trim() : '';
+    if (!cursorParam) {
+      res.status(400).json({ error: 'Geçersiz hesap arama oturumu' });
+      return;
+    }
+    const entry = ttAccountCursorCache.get(cursorParam);
+    if (!entry || Date.now() - entry.timestamp > 30 * 60 * 1000) {
+      res.status(410).json({ error: 'Hesap arama oturumu süresi doldu' });
+      return;
+    }
+    ttAccountCursorCache.delete(cursorParam);
+
+    const searchJson = await tikwmFetchJson(
+      `https://www.tikwm.com/api/user/search?keywords=${encodeURIComponent(
+        entry.keywords
+      )}&count=50&cursor=${entry.cursor}`
+    );
+    const seen = new Set<string>(entry.seenUsernames);
+    const accounts: TikTokAccount[] = [];
+    const list = Array.isArray(searchJson?.data?.user_list) ? searchJson.data.user_list : [];
+    for (const item of list) {
+      const mapped = mapTikwmSearchUser(item);
+      if (mapped && !seen.has(mapped.username.toLowerCase())) {
+        seen.add(mapped.username.toLowerCase());
+        accounts.push(mapped);
+      }
+    }
+
+    const hasMore = Boolean(searchJson?.data?.hasMore || searchJson?.data?.has_more);
+    const rawNext = Number(searchJson?.data?.cursor);
+    const nextCursor =
+      hasMore && Number.isFinite(rawNext) && rawNext > entry.cursor && accounts.length > 0
+        ? createTtAccountCursor({
+            keywords: entry.keywords,
+            cursor: rawNext,
+            seenUsernames: Array.from(seen),
+          })
+        : null;
+
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ accounts, nextCursor });
+  });
+
   app.get('/api/tiktok/feed', async (req, res) => {
     const cursorParam = typeof req.query.cursor === 'string' ? req.query.cursor.trim() : '';
     if (cursorParam) {
@@ -2629,6 +2998,7 @@ async function startServer() {
     const accounts: TikTokAccount[] = [];
     const seenAccountNames = new Set<string>();
     let nextCursor: string | null = null;
+    let accountNextCursor: string | null = null;
 
     const pushVideo = (v: TikTokVideo | null) => {
       if (v && !seenVideoIds.has(v.id)) {
@@ -2681,40 +3051,68 @@ async function startServer() {
     } else {
       const effectiveQuery = q || CATEGORY_KEYWORDS[category] || 'türkiye';
 
-      // 1. Account search when user enters a query
+      // 1. Deep profile search ONLY when user enters a query
       if (q) {
         const cleanHandle = q.replace(/^@/, '').trim();
-        const looksLikeHandle = /^[a-zA-Z0-9_.]{2,30}$/.test(cleanHandle);
-        const [userSearchJson, directProfile] = await Promise.all([
+        const spacelessHandle = cleanHandle.replace(/\s+/g, '');
+        const asciiHandle = foldTurkishAscii(spacelessHandle);
+        const handleCandidates = Array.from(
+          new Set(
+            [cleanHandle, spacelessHandle, asciiHandle].filter((h) =>
+              /^[a-zA-Z0-9_.]{2,30}$/.test(h)
+            )
+          )
+        );
+
+        const [userSearchJson, ...directProfiles] = await Promise.all([
           tikwmFetchJson(
-            `https://www.tikwm.com/api/user/search?keywords=${encodeURIComponent(q)}&count=20`
+            `https://www.tikwm.com/api/user/search?keywords=${encodeURIComponent(cleanHandle)}&count=50&cursor=0`
           ),
-          looksLikeHandle ? fetchTikTokProfile(cleanHandle) : Promise.resolve(null),
+          ...handleCandidates.slice(0, 2).map((h) => fetchTikTokProfile(h)),
         ]);
 
-        if (directProfile) {
-          pushAccount(directProfile.account);
+        for (const dp of directProfiles) {
+          if (dp) pushAccount(dp.account);
         }
 
-        const userList = Array.isArray(userSearchJson?.data?.user_list)
+        const userList1 = Array.isArray(userSearchJson?.data?.user_list)
           ? userSearchJson.data.user_list
           : [];
-        for (const entry of userList) {
-          const u = entry?.user;
-          const st = entry?.statistics;
-          if (u?.uniqueId) {
-            pushAccount({
-              id: String(u.uid || u.uniqueId),
-              username: String(u.uniqueId),
-              nickname: String(u.nickname || u.uniqueId),
-              avatar: String(u.avatarThumb || u.avatarMedium || ''),
-              verified: Boolean(u.verificationType && u.verificationType > 0),
-              followers: Number(st?.followerCount) || 0,
-              likes: Number(st?.totalFavorited) || 0,
-              videoCount: Number(st?.awemeCount) || 0,
-              bio: String(u.signature || '').trim() || undefined,
-            });
+        for (const entry of userList1) {
+          pushAccount(mapTikwmSearchUser(entry));
+        }
+
+        let hasMoreUsers = Boolean(userSearchJson?.data?.hasMore || userSearchJson?.data?.has_more);
+        let userCursor = Number(userSearchJson?.data?.cursor) || 0;
+
+        // Fetch page 2 of matching TikTok profiles right away so 60–80 profiles surface immediately
+        if (hasMoreUsers && userCursor > 0) {
+          const page2Json = await tikwmFetchJson(
+            `https://www.tikwm.com/api/user/search?keywords=${encodeURIComponent(
+              cleanHandle
+            )}&count=50&cursor=${userCursor}`
+          );
+          const userList2 = Array.isArray(page2Json?.data?.user_list)
+            ? page2Json.data.user_list
+            : [];
+          for (const entry of userList2) {
+            pushAccount(mapTikwmSearchUser(entry));
           }
+          hasMoreUsers = Boolean(page2Json?.data?.hasMore || page2Json?.data?.has_more);
+          const nextPageCursor = Number(page2Json?.data?.cursor) || 0;
+          if (hasMoreUsers && nextPageCursor > userCursor && userList2.length > 0) {
+            userCursor = nextPageCursor;
+          } else {
+            hasMoreUsers = false;
+          }
+        }
+
+        if (hasMoreUsers && userCursor > 0) {
+          accountNextCursor = createTtAccountCursor({
+            keywords: cleanHandle,
+            cursor: userCursor,
+            seenUsernames: Array.from(seenAccountNames),
+          });
         }
       }
 
@@ -2752,7 +3150,7 @@ async function startServer() {
         }
       }
 
-      // 3. If user searched an account name or challenge returned few videos, pull videos from top matched account
+      // 3. If user searched an account name or challenge returned few videos, pull videos from top matched accounts
       if (q && videos.length < 12 && accounts.length > 0) {
         const topProfile = await fetchTikTokProfile(accounts[0].username);
         if (topProfile) {
@@ -2768,8 +3166,8 @@ async function startServer() {
         }
       }
 
-      // 4. Final fallback to TR feed if still sparse
-      if (videos.length === 0) {
+      // 4. Final fallback to TR feed if still sparse when browsing categories (avoid polluting account search with unrelated discover videos when accounts were found)
+      if (videos.length === 0 && (!q || accounts.length === 0)) {
         const [tikwmFeed, officialRec] = await Promise.all([
           tikwmFetchJson('https://www.tikwm.com/api/feed/list?region=TR&count=30'),
           fetchTikTokRecommendEmbed(20),
@@ -2778,23 +3176,25 @@ async function startServer() {
         for (const item of list) pushVideo(mapTikwmVideo(item));
         for (const item of officialRec) pushVideo(item);
       }
-    }
 
-    // Surface unique creator accounts extracted from loaded videos so users can jump to any creator's full profile
-    for (const v of videos) {
-      if (accounts.length >= 24) break;
-      if (v.author && v.author !== 'tiktok') {
-        pushAccount({
-          id: v.author,
-          username: v.author,
-          nickname: v.authorNickname || v.author,
-          avatar: v.authorAvatar || '',
-          verified: v.verified,
-        });
+      // Extract additional creators from matching search videos ONLY when user searched (never on non-search feeds)
+      if (q) {
+        for (const v of videos) {
+          if (accounts.length >= 150) break;
+          if (v.author && v.author !== 'tiktok') {
+            pushAccount({
+              id: v.author,
+              username: v.author,
+              nickname: v.authorNickname || v.author,
+              avatar: v.authorAvatar || '',
+              verified: v.verified,
+            });
+          }
+        }
       }
     }
 
-    const payload = { videos, accounts, nextCursor };
+    const payload = { videos, accounts, nextCursor, accountNextCursor };
     if (ttFeedCache.size > 60) {
       const oldest = ttFeedCache.keys().next().value;
       if (oldest) ttFeedCache.delete(oldest);
