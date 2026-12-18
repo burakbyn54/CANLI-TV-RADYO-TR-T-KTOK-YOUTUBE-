@@ -154,12 +154,44 @@ function displayNameScore(raw: string, formatted: string): number {
   return score;
 }
 
+function isBlockedBroadcast(name: string, id = '', url = ''): boolean {
+  const meta = `${name} ${id}`.toLocaleLowerCase('tr-TR');
+  const rawUrl = String(url || '').toLowerCase();
+
+  if (/\btjk\b|tjktv|\btay\s*tv\b|\bat\s*yar[ıi][şs]|hipodrom|horse\s*racing|tjk\.org/i.test(`${meta} ${rawUrl}`)) {
+    return true;
+  }
+
+  if (
+    /\bbein\b|beinsports|\btivibu\b|\bs\s*sport\b|ssport|\bsmart\s*spor\b|\bd[\s-]*smart\b|\bexxen\b|\btabii\s*spor\b|\blig\s*tv\b|\btod\b|\beurosport\b|\bnba\s*tv\b|\bufc\b|moviesmart|dizismart|sinema\s*tv|sinematv|\bfx\b|bbc\s*(earth|first)|\bbaby\s*tv\b|babytv|disney\s*jr|national\s*geographic|nat\s*geo|viasat|da\s*vinci/i.test(
+      meta
+    )
+  ) {
+    return true;
+  }
+
+  if (
+    /raw\.githubusercontent\.com|gist\.github|filbox|vavoo|alwaysdata\.net|andro\.|androstream|mangeinde4|omxx\.net|ayakkabiparti|workers\.dev|parsa-tv|selcuk|taraftarium|inattv|trgoals|canlimac|justintv|macizle|:\d{4,5}\/play\/a[0-9a-z]+/i.test(
+      rawUrl
+    )
+  ) {
+    return true;
+  }
+
+  return false;
+}
+
 export function normalizeStations(
   rawData: Partial<RadioStation>[],
   customRecords: CustomStationRecord[]
 ): RadioStation[] {
   const cleanedList: (RadioStation & { _rawName: string })[] = rawData
-    .filter((s) => typeof s.url_resolved === 'string' && /^https?:\/\//i.test(s.url_resolved))
+    .filter(
+      (s) =>
+        typeof s.url_resolved === 'string' &&
+        /^https?:\/\//i.test(s.url_resolved) &&
+        !isBlockedBroadcast(String(s.name || ''), String(s.stationuuid || ''), s.url_resolved)
+    )
     .map((s) => {
       const rawName = String(s.name || '').trim();
       const formatted = formatDisplayTitle(rawName) || rawName;
@@ -652,26 +684,15 @@ const KNOWN_TV_LOGOS: [RegExp, string][] = [
   [/\ba\s*spor\b/, `${TV_LOGO_CDN}/turkey/a-spor-tr.png`],
   [/\bfb\s*tv\b|\bfenerbahce\b/, `${TV_LOGO_CDN}/turkey/fenerbahce-tv-tr.png`],
   [/\bgs\s*tv\b|\bgalatasaray\b/, `${TV_LOGO_CDN}/turkey/galatasaray-tv-tr.png`],
-  [/\btjk\s*tv\b/, `${TV_LOGO_CDN}/turkey/tjk-tv-tr.png`],
-  [/\btivibu\s*spor\b/, 'https://yt3.googleusercontent.com/VfKm_ajwsvkrsG4O6-5m1-LBAo8mgiAz4htzprv1zcF5liZ1Zgz5ANNbU_PYI8CE173sFIOqtQ=s160-c-k-c0x00ffffff-no-rj'],
-  [/\beurosport\s*1\b/, `${TV_LOGO_CDN}/germany/eurosport-1-de.png`],
-  [/\beurosport\s*2\b/, `${TV_LOGO_CDN}/germany/eurosport-2-de.png`],
 
   // Kids, Documentary & International
   [/\bminika\s*cocuk\b/, `${TV_LOGO_CDN}/turkey/minika-cocuk-tr.png`],
   [/\bminika\s*go\b/, `${TV_LOGO_CDN}/turkey/minika-go-tr.png`],
   [/\bcartoon\s*network\b/, `${TV_LOGO_CDN}/international/cartoon-network-int.png`],
-  [/\bdisney\s*jr\b/, `${TV_LOGO_CDN}/united-states/disney-jr-us.png`],
-  [/\bbaby\s*tv\b|\bbabytv\b/, `${TV_LOGO_CDN}/united-kingdom/baby-tv-uk.png`],
   [/\bspacetoon\b/, 'https://yt3.googleusercontent.com/knDDnWJt22bqiRhPom9zWh-4nL3tfbNEIak1J89AuTRxp1VD6hNemkSCsuU7fU2BmiLScUasUw=s160-c-k-c0x00ffffff-no-rj'],
   [/\bzarok\s*tv\b/, `${TV_LOGO_CDN}/turkey/zarok-tv-tr.png`],
   [/\bdmax\b/, `${TV_LOGO_CDN}/germany/dmax-de.png`],
   [/\btlc\b/, `${TV_LOGO_CDN}/international/tlc-int.png`],
-  [/\bfx\b/, `${TV_LOGO_CDN}/poland/fx-pl.png`],
-  [/\bnational\s*geographic\s*wild\b/, `${TV_LOGO_CDN}/germany/nat-geo-wild-de.png`],
-  [/\bviasat\s*history\b/, `${TV_LOGO_CDN}/poland/polsat-viasat-history-pl.png`],
-  [/\bbbc\s*earth\b/, 'https://yt3.googleusercontent.com/4aOOdq9yagLxasYPhdG7qQEVP-nrcmqoFD74N-dxw9ctOxXZtuSTTZKGzNsx-Nn0OqzVGnPZUA=s160-c-k-c0x00ffffff-no-rj'],
-  [/\bbbc\s*first\b/, 'https://www.google.com/s2/favicons?domain=bbc.com&sz=128'],
   [/\btgrt\s*belgesel\b/, `${TV_LOGO_CDN}/turkey/tgrt-belgesel-tr.png`],
   [/\byaban\b/, `${TV_LOGO_CDN}/turkey/yaban-tr.png`],
 
@@ -702,7 +723,6 @@ const KNOWN_TV_LOGOS: [RegExp, string][] = [
   [/\bal\s*rafidain\b/, 'https://www.google.com/s2/favicons?domain=alrafidain.tv&sz=128'],
 
   // Regional, Cinema & Thematic Turkish channels
-  [/\bmoviesmart\s*turk\b/, `${TV_LOGO_CDN}/turkey/movie-smart-turk-tr.png`],
   [/\bagro\s*tv\b/, `${TV_LOGO_CDN}/turkey/agro-tv-tr.png`],
   [/\baksu\s*tv\b/, `${TV_LOGO_CDN}/turkey/aksu-tv-tr.png`],
   [/\baltas\s*tv\b/, `${TV_LOGO_CDN}/turkey/altas-tv-tr.png`],
@@ -895,6 +915,7 @@ export function normalizeTvChannels(rawChannels: Partial<RawTvChannel>[]): TvCha
     const name = String(c.name || '').trim();
     const url = String(c.url || '').trim();
     if (!id || !name || !/^https?:\/\//i.test(url)) continue;
+    if (isBlockedBroadcast(name, id, url)) continue;
     if (seen.has(id)) continue;
     seen.add(id);
     const { category, categoryLabel } = mapTvGroupToCategory(String(c.group || ''));
@@ -912,7 +933,9 @@ export function normalizeTvChannels(rawChannels: Partial<RawTvChannel>[]): TvCha
       quality: String(c.quality || ''),
       geoBlocked: Boolean(c.geoBlocked),
       not247: Boolean(c.not247),
-      alts: Array.isArray(c.alts) ? c.alts.filter((u): u is string => typeof u === 'string') : [],
+      alts: Array.isArray(c.alts)
+        ? c.alts.filter((u): u is string => typeof u === 'string' && !isBlockedBroadcast(name, id, u))
+        : [],
     });
   }
   return out;
@@ -942,9 +965,10 @@ export function parseTvM3uFallback(m3uText: string): RawTvChannel[] {
       const idMatch = /tvg-id="([^"]*)"/i.exec(pending);
       const logoMatch = /tvg-logo="([^"]*)"/i.exec(pending);
       const groupMatch = /group-title="([^"]*)"/i.exec(pending);
-      if (cleanName) {
+      const idVal = idMatch?.[1]?.trim() || `tv-${list.length + 1}`;
+      if (cleanName && !isBlockedBroadcast(cleanName, idVal, line)) {
         list.push({
-          id: idMatch?.[1]?.trim() || `tv-${list.length + 1}`,
+          id: idVal,
           name: cleanName,
           url: line,
           logo: logoMatch?.[1]?.trim() || '',

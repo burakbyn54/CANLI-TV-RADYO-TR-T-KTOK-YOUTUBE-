@@ -186,19 +186,28 @@ async function fetchTurkishStations(): Promise<unknown[]> {
       if (!response.ok) continue;
       const data = await response.json();
       if (Array.isArray(data) && data.length > 0) {
-        const slim = data.map((s: Record<string, unknown>) => ({
-          stationuuid: s.stationuuid,
-          name: s.name,
-          url_resolved: s.url_resolved,
-          favicon: s.favicon,
-          homepage: s.homepage,
-          tags: s.tags,
-          bitrate: s.bitrate,
-          codec: s.codec,
-          state: s.state,
-          clickcount: s.clickcount,
-          votes: s.votes,
-        }));
+        const slim = data
+          .filter(
+            (s: Record<string, unknown>) =>
+              !isBlockedBroadcast(
+                String(s.name || ''),
+                String(s.stationuuid || ''),
+                String(s.url_resolved || '')
+              )
+          )
+          .map((s: Record<string, unknown>) => ({
+            stationuuid: s.stationuuid,
+            name: s.name,
+            url_resolved: s.url_resolved,
+            favicon: s.favicon,
+            homepage: s.homepage,
+            tags: s.tags,
+            bitrate: s.bitrate,
+            codec: s.codec,
+            state: s.state,
+            clickcount: s.clickcount,
+            votes: s.votes,
+          }));
         stationsCache = { timestamp: Date.now(), data: slim };
         return slim;
       }
@@ -235,6 +244,36 @@ function parseExtinfAttr(line: string, attr: string): string {
   return m ? m[1].trim() : '';
 }
 
+function isBlockedBroadcast(name: string, id = '', url = ''): boolean {
+  const meta = `${name} ${id}`.toLocaleLowerCase('tr-TR');
+  const rawUrl = String(url || '').toLowerCase();
+
+  // Horse racing broadcasts
+  if (/\btjk\b|tjktv|\btay\s*tv\b|\bat\s*yar[ıi][şs]|hipodrom|horse\s*racing|tjk\.org/i.test(`${meta} ${rawUrl}`)) {
+    return true;
+  }
+
+  // Paid sports / match channels & paid subscription TV channels
+  if (
+    /\bbein\b|beinsports|\btivibu\b|\bs\s*sport\b|ssport|\bsmart\s*spor\b|\bd[\s-]*smart\b|\bexxen\b|\btabii\s*spor\b|\blig\s*tv\b|\btod\b|\beurosport\b|\bnba\s*tv\b|\bufc\b|moviesmart|dizismart|sinema\s*tv|sinematv|\bfx\b|bbc\s*(earth|first)|\bbaby\s*tv\b|babytv|disney\s*jr|national\s*geographic|nat\s*geo|viasat|da\s*vinci/i.test(
+      meta
+    )
+  ) {
+    return true;
+  }
+
+  // Pirated / unofficial restream hosts (filbox leaks, vavoo, androstream, personal workers/proxies, panel restreams)
+  if (
+    /raw\.githubusercontent\.com|gist\.github|filbox|vavoo|alwaysdata\.net|andro\.|androstream|mangeinde4|omxx\.net|ayakkabiparti|workers\.dev|parsa-tv|selcuk|taraftarium|inattv|trgoals|canlimac|justintv|macizle|:\d{4,5}\/play\/a[0-9a-z]+/i.test(
+      rawUrl
+    )
+  ) {
+    return true;
+  }
+
+  return false;
+}
+
 const VERIFIED_TR_CHANNELS: Record<string, { url: string; alts?: string[] }> = {
   'trt haber': {
     url: 'https://tv-trthaber.live.trt.com.tr/master.m3u8',
@@ -253,16 +292,25 @@ const VERIFIED_TR_CHANNELS: Record<string, { url: string; alts?: string[] }> = {
   'trt çocuk': {
     url: 'https://tv-trtcocuk.live.trt.com.tr/master.m3u8'
   },
+  'trt cocuk': {
+    url: 'https://tv-trtcocuk.live.trt.com.tr/master.m3u8'
+  },
   'show tv': {
     url: 'https://ciner-live.daioncdn.net/showtv/showtv.m3u8'
   },
   'habertürk tv': {
     url: 'https://ciner-live.daioncdn.net/haberturktv/haberturktv.m3u8'
   },
+  'haberturk tv': {
+    url: 'https://ciner-live.daioncdn.net/haberturktv/haberturktv.m3u8'
+  },
   'kanal d': {
     url: 'https://demiroren-live.daioncdn.net/kanald/kanald.m3u8'
   },
   'cnn türk': {
+    url: 'https://demiroren-live.daioncdn.net/cnnturk/cnnturk.m3u8'
+  },
+  'cnn turk': {
     url: 'https://demiroren-live.daioncdn.net/cnnturk/cnnturk.m3u8'
   },
   'star tv': {
@@ -286,6 +334,9 @@ const VERIFIED_TR_CHANNELS: Record<string, { url: string; alts?: string[] }> = {
   'a spor': {
     url: 'https://aspor-live.tmgrup.com.tr/aspor/aspor_720p.m3u8'
   },
+  'a spor sd': {
+    url: 'https://aspor-live.tmgrup.com.tr/aspor/aspor_720p.m3u8'
+  },
   'tgrt haber': {
     url: 'https://iha.iha.com.tr/tgrthaber/tgrthaber_720p.m3u8'
   },
@@ -295,10 +346,19 @@ const VERIFIED_TR_CHANNELS: Record<string, { url: string; alts?: string[] }> = {
   'halk tv': {
     url: 'https://halktv.daioncdn.net/halktv/halktv.m3u8'
   },
+  'halk tv sd': {
+    url: 'https://halktv.daioncdn.net/halktv/halktv.m3u8'
+  },
   'tele1': {
     url: 'https://tele1.daioncdn.net/tele1/tele1.m3u8'
   },
+  'tele 1': {
+    url: 'https://tele1.daioncdn.net/tele1/tele1.m3u8'
+  },
   'sözcü tv': {
+    url: 'https://sozcutv.daioncdn.net/sozcutv/sozcutv.m3u8'
+  },
+  'sozcu tv': {
     url: 'https://sozcutv.daioncdn.net/sozcutv/sozcutv.m3u8'
   },
   'krt': {
@@ -347,7 +407,12 @@ function parseTurkishM3u(m3uText: string): RawTvChannel[] {
           const lowerKey = cleanName.toLocaleLowerCase('tr-TR');
           const verified = VERIFIED_TR_CHANNELS[lowerKey];
           const primaryUrl = verified ? verified.url : safeStream.toString();
-          const altsList = verified?.alts ? [...verified.alts, safeStream.toString()] : [safeStream.toString()];
+          if (isBlockedBroadcast(cleanName, tvgId, primaryUrl)) {
+            pendingInfo = '';
+            continue;
+          }
+          const candidateAlts = verified?.alts ? [...verified.alts, safeStream.toString()] : [safeStream.toString()];
+          const altsList = candidateAlts.filter((u) => !isBlockedBroadcast(cleanName, tvgId, u));
 
           rawList.push({
             id: tvgId || `tv-${rawList.length + 1}`,
@@ -358,7 +423,7 @@ function parseTurkishM3u(m3uText: string): RawTvChannel[] {
             quality,
             geoBlocked,
             not247,
-            alts: altsList,
+            alts: altsList.length > 0 ? altsList : [primaryUrl],
           });
         }
       }
